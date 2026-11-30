@@ -37,7 +37,12 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from workflow_controller.config.reviewer import explicit_project_reviewer_thinking
-from workflow_controller.config.settings import DEFAULT_BRAND_NAME, AppConfig, WatchdogConfig
+from workflow_controller.config.settings import (
+    DEFAULT_BRAND_NAME,
+    MIN_REVIEWER_MAX_TOKENS,
+    AppConfig,
+    WatchdogConfig,
+)
 
 if TYPE_CHECKING:
     from workflow_controller.core.orchestrator import Orchestrator
@@ -169,6 +174,15 @@ def _merge_project_yaml_data(data: dict[str, Any], partial: dict[str, Any]) -> N
                 touched = True
             except (TypeError, ValueError):
                 pass
+        if "max_tokens" in partial["reviewer"]:
+            raw_max_tokens = partial["reviewer"]["max_tokens"]
+            if raw_max_tokens is not None:
+                try:
+                    max_tokens = int(raw_max_tokens)
+                except (TypeError, ValueError):
+                    raise ValueError("reviewer.max_tokens must be an integer") from None
+                rv["max_tokens"] = max(MIN_REVIEWER_MAX_TOKENS, max_tokens)
+                touched = True
         if touched:
             data["reviewer"] = rv
 
@@ -187,14 +201,14 @@ def _apply_web_fields(cfg: AppConfig, partial: dict[str, Any]) -> None:
 
 
 def _apply_hook_server(cfg: AppConfig, partial: dict[str, Any]) -> None:
-    """应用 hook_server 段（enabled/port/host）。"""
+    """应用 hook_server 段（enabled/host）；端口只归 CLI。"""
     hs = partial.get("hook_server")
     if not isinstance(hs, dict):
         return
+    if "port" in hs:
+        raise ValueError("hook_server.port 不再支持配置；请使用 --hook-port")
     if isinstance(hs.get("enabled"), bool):
         cfg.hook_server.enabled = hs["enabled"]
-    if "port" in hs:
-        cfg.hook_server.port = hs["port"]
     if "host" in hs:
         cfg.hook_server.host = hs["host"]
 
@@ -216,6 +230,9 @@ def _apply_reviewer_fields(cfg: AppConfig, partial: dict[str, Any]) -> None:
     if "thinking_budget_tokens" in rv:
         with contextlib.suppress(TypeError, ValueError):
             cfg.reviewer.thinking_budget_tokens = max(1024, int(rv["thinking_budget_tokens"]))
+    if "max_tokens" in rv:
+        with contextlib.suppress(TypeError, ValueError):
+            cfg.reviewer.max_tokens = max(MIN_REVIEWER_MAX_TOKENS, int(rv["max_tokens"]))
 
 
 def _apply_watchdog_key(cfg: AppConfig, wd: dict[str, Any], key: str) -> None:
@@ -356,7 +373,6 @@ class ConfigAPI:
             "agents_path": cfg.agents_path,
             "hook_server": {
                 "enabled": cfg.hook_server.enabled,
-                "port": cfg.hook_server.port,
                 "host": cfg.hook_server.host,
             },
             "reviewer": {
@@ -365,6 +381,7 @@ class ConfigAPI:
                 "timeout_seconds": cfg.reviewer.timeout_seconds,
                 "thinking_mode": cfg.reviewer.thinking_mode,
                 "thinking_budget_tokens": cfg.reviewer.thinking_budget_tokens,
+                "max_tokens": cfg.reviewer.max_tokens,
                 "mode": self._orch.reviewer_mode,
             },
             "sessions": [
@@ -483,6 +500,7 @@ class ConfigAPI:
                 "model": cfg.reviewer.model,
                 "thinking_mode": explicit_thinking.mode,
                 "thinking_budget_tokens": explicit_thinking.budget_tokens,
+                "max_tokens": explicit_thinking.max_tokens,
                 "task_goal": cfg.reviewer.task_goal,
             },
             "graph_yaml": graph_yaml,

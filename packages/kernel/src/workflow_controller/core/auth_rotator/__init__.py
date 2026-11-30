@@ -78,23 +78,6 @@ if TYPE_CHECKING:
     from workflow_controller.session.events import Event
 
 
-#: 只读探针的禁用工具基表（auth 探测与反馈评估两轨共用，按需追加）
-PROBE_DISALLOWED_TOOLS = [
-    "Bash",
-    "Write",
-    "Edit",
-    "Skill",
-    "Task",
-    "TodoWrite",
-    "AskUserQuestion",
-    "WebFetch",
-    "WebSearch",
-    "NotebookEdit",
-    "Glob",
-    "Grep",
-]
-
-
 class AuthRotator:
     """Multi-provider auth state manager.
 
@@ -124,7 +107,7 @@ class AuthRotator:
         self._reset_at: datetime | None = snapshot.reset_at
         self._active_index: int = snapshot.active_provider_index
         self._providers: list[AuthProvider] = snapshot.providers or []
-        self._reset_task: asyncio.Task[None] | None = None
+        self._reset_tasks: dict[int, asyncio.Task[None]] = {}
         self._last_limit_event_at: float = -999.0
         self._dedup_window_seconds: float = 60.0
         self._last_auth_check_ok: bool = True
@@ -256,18 +239,21 @@ class AuthRotator:
         tasks that were lost on server restart.
         """
         now = datetime.now(tz=UTC)
-        for p in self._providers:
-            if (
-                p.status in (KeyStatus.EXHAUSTED, KeyStatus.INVALID)
-                and p.reset_at
-                and p.reset_at > now
-            ):
-                self._schedule_reset_task(p.reset_at)
+        for index, p in enumerate(self._providers):
+            if p.status == KeyStatus.EXHAUSTED and p.reset_at and p.reset_at > now:
+                self._schedule_provider_reset(index, p.reset_at)
                 logger.info(
                     "AuthRotator: re-scheduled reset for %s (reset_at=%s)",
                     p.provider_type.value,
                     p.reset_at.isoformat(),
                 )
+        active = self._active_provider
+        self._reset_at = (
+            active.reset_at
+            if 0 <= self._active_index < len(self._providers)
+            and active.status == KeyStatus.EXHAUSTED
+            else None
+        )
 
     def get_mode(self) -> AuthMode:
         return self._mode
@@ -409,6 +395,10 @@ class AuthRotator:
             provider.exhausted_at = datetime.now(tz=UTC)
             provider.reset_at = reset_at
             provider.scope = scope
+            if reset_at is not None:
+                self._schedule_provider_reset(provider_index, reset_at)
+            if self._active_index == provider_index:
+                self._reset_at = reset_at if provider.status == KeyStatus.EXHAUSTED else None
         replacement = next(
             (
                 idx
@@ -419,6 +409,7 @@ class AuthRotator:
         )
         if replacement is not None and self._active_index == provider_index:
             self._set_active(replacement)
+            self._reset_at = None
         else:
             self._persist()
         return replacement
@@ -732,6 +723,8 @@ class AuthRotator:
         # 时结果是本次实测所得，来源记 "probe"——sync 据此把它当探测缓存
         # （显式配置被删除时可清掉）而非不可撤销的显式值。
         self._apply_candidate_result(provider_index, provider, result, entry_kind)
+        if result.get("success") and provider.status == KeyStatus.EXHAUSTED:
+            self._restore_exhausted_provider(provider_index)
         self._persist()
         return result
 
@@ -772,27 +765,9 @@ class AuthRotator:
             existing, kind_source, fingerprint = self._entry_kind_context(
                 candidate, entry, used_existing, seen_fingerprints
             )
-            custom_name = entry["custom_name"]
-            if custom_name:
-                if custom_name in claimed_custom_names:
-                    raise ValueError(f"自定义名重复：{custom_name}")
-            else:
-                # 整池提交：已有条目优先继承旧名（旧客户端未回传时不重测不重名）；
-                # 新条目模型名未被任何自定义名占用即自动命名，否则要求手动输入。
-                # 模型是可选字段：空模型以条目序号命名，不强制手动输入。
-                inherited = (existing.custom_name or "").strip() if existing else ""
-                model_name = entry["model"].strip()
-                auto_name = model_name or f"provider-{position + 1}"
-                if inherited and inherited not in claimed_custom_names:
-                    custom_name = inherited
-                elif auto_name not in claimed_custom_names:
-                    custom_name = auto_name
-                elif model_name:
-                    raise ValueError(f"模型名 {auto_name} 已被自定义名占用，请输入自定义名")
-                else:
-                    raise ValueError(f"自动命名 {auto_name} 已被占用，请输入自定义名")
-            claimed_custom_names.add(custom_name)
-            entry["custom_name"] = custom_name
+            entry["custom_name"] = _resolve_custom_name(
+                existing, entry, position, claimed_custom_names
+            )
             if existing is not None and _existing_validations_match(existing, fingerprint):
                 result = self._validation_payload(existing, fingerprint)
             else:
@@ -807,25 +782,7 @@ class AuthRotator:
             if result.get("provider_kind") and kind_source is None:
                 # 候选验证时无 kind，结果里的 kind 是本次实测探测所得
                 kind_source = "probe"
-            if not result.get("success"):
-                error = (
-                    result["worker"].get("error")
-                    or result["reviewer"].get("error")
-                    or "no usable worker or reviewer capability"
-                )
-                if existing is None:
-                    raise ValueError(f"provider validation failed: {error}")
-                logger.warning(
-                    "existing provider %s validation failed (saved state): %s",
-                    entry["model"] or "provider",
-                    error,
-                )
-            elif result["worker"].get("status") != ValidationStatus.VALID.value:
-                logger.warning(
-                    "provider %s worker validation failed (saved reviewer-only): %s",
-                    entry["model"] or "provider",
-                    result.get("error") or "unknown error",
-                )
+            _report_validation_outcome(result, existing, entry)
             validated.append(result)
             kind_sources.append(kind_source)
             normalized.append({k: v for k, v in entry.items() if v})
@@ -883,9 +840,11 @@ class AuthRotator:
             else:
                 new_providers.append(_new_provider_from_entry(pk, kind_url))
 
+        self._cancel_reset_task()
         self._providers = new_providers
         self._ensure_unique_custom_names()
         self._reconcile_after_sync()
+        self.schedule_pending_resets()
 
     def delete_provider(self, provider_index: int) -> bool:
         """Remove one configured provider without probing the remaining pool."""
@@ -1288,11 +1247,8 @@ class AuthRotator:
         from workflow_controller.driver.factory import create_driver, resolve_runtime
 
         runtime = resolve_runtime(provider.runtime, default=self._runtime)
-        driver = create_driver(runtime)
+        driver = create_driver(runtime, for_provider_probe=True)
         state["driver"] = driver
-        # 探测目录是内部 scratch 目录而非用户选定的 workspace：claude_cli 的
-        # 信任预写在此关闭，避免每次校验把临时目录累积写进用户全局 Claude 配置
-        query_kwargs: dict[str, Any] = {"pre_trust": False} if runtime == "claude_cli" else {}
         env = self._build_api_env({}, provider)
         probe = _probe_settings(runtime, self._runtime)
         async for event in driver.query(
@@ -1307,7 +1263,6 @@ class AuthRotator:
             disallowed_tools=probe.disallowed_tools,
             permission_mode=probe.permission_mode,
             env=env,
-            **query_kwargs,
         ):
             if self._consume_probe_event(event, provider, probe, state):
                 break
@@ -1537,15 +1492,19 @@ class AuthRotator:
             self._last_oauth_ok = True
 
     def _reactivate_exhausted_active(self) -> None:
-        """Reset the active provider to ACTIVE after a successful key check."""
-        if self._providers and 0 <= self._active_index < len(self._providers):
-            p = self._providers[self._active_index]
-            if p.status in (KeyStatus.EXHAUSTED, KeyStatus.INVALID):
-                p.status = KeyStatus.ACTIVE
-                p.exhausted_at = None
-                p.reset_at = None
-                p.scope = None
-                self._persist()
+        """Restore the active provider after a successful key check."""
+        self._restore_exhausted_provider(self._active_index)
+        if not (0 <= self._active_index < len(self._providers)):
+            return
+        provider = self._providers[self._active_index]
+        if provider.status != KeyStatus.INVALID or provider.scope != "auth_error":
+            return
+        self._cancel_provider_reset(self._active_index)
+        provider.status = KeyStatus.ACTIVE
+        provider.exhausted_at = None
+        provider.reset_at = None
+        provider.scope = None
+        self._persist()
 
     async def _maybe_probe_kind(
         self,
@@ -1914,16 +1873,24 @@ class AuthRotator:
             self._active_index,
             self._mode.value,
         )
+        original_active_index = self._active_index
         self._mark_exhausted(scope=scope, reset_at=reset_at)
+        if reset_at is not None:
+            self._schedule_provider_reset(self._active_index, reset_at)
+        provider = (
+            self._providers[original_active_index]
+            if (0 <= original_active_index < len(self._providers))
+            else None
+        )
         if scope == "5h":
-            self._reset_at = reset_at
-            self._schedule_reset_task(reset_at)
+            self._reset_at = (
+                reset_at if provider and provider.status == KeyStatus.EXHAUSTED else None
+            )
         else:
-            self._cancel_reset_task()
             self._reset_at = None
 
-        if not self._try_rotate_or_fallback():
-            return
+        if self._try_rotate_or_fallback() and self._active_index != original_active_index:
+            self._reset_at = None
 
     def _try_rotate_or_fallback(self) -> bool:
         """Try rotate; returns True if key was rotated."""
@@ -1978,33 +1945,60 @@ class AuthRotator:
 
         return GlobalSettings.load(self._config_dir / "settings.conf")
 
-    def _schedule_reset_task(self, reset_at: datetime | None) -> None:
-        self._cancel_reset_task()
-        if reset_at is None:
+    def _schedule_provider_reset(self, provider_index: int, reset_at: datetime | None) -> None:
+        """Schedule one provider's quota restoration after the reset buffer."""
+        self._cancel_provider_reset(provider_index)
+        if reset_at is None or not (0 <= provider_index < len(self._providers)):
             return
         delay_seconds = (reset_at - datetime.now(tz=UTC)).total_seconds() + _RESET_BUFFER_SECONDS
         if delay_seconds <= 0:
-            self._reset_at = None
+            self._restore_exhausted_provider(provider_index)
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._reset_task = loop.create_task(self._sleep_and_reset(delay_seconds))
+        self._reset_tasks[provider_index] = loop.create_task(
+            self._sleep_and_reset(provider_index, delay_seconds)
+        )
 
-    async def _sleep_and_reset(self, delay_seconds: float) -> None:
+    async def _sleep_and_reset(self, provider_index: int, delay_seconds: float) -> None:
         try:
             await asyncio.sleep(delay_seconds)
         except asyncio.CancelledError:
             return
-        if self._mode == AuthMode.API and self._reset_at is not None:
-            self._reset_at = None
-        self._persist()
+        self._reset_tasks.pop(provider_index, None)
+        self._restore_exhausted_provider(provider_index)
 
     def _cancel_reset_task(self) -> None:
-        if self._reset_task is not None and not self._reset_task.done():
-            self._reset_task.cancel()
-        self._reset_task = None
+        for task in self._reset_tasks.values():
+            if not task.done():
+                task.cancel()
+        self._reset_tasks.clear()
+
+    def _cancel_provider_reset(self, provider_index: int) -> None:
+        task = self._reset_tasks.pop(provider_index, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _restore_exhausted_provider(self, provider_index: int) -> None:
+        """Restore one exhausted provider's quota state without touching INVALID."""
+        if not (0 <= provider_index < len(self._providers)):
+            return
+        provider = self._providers[provider_index]
+        if provider.status != KeyStatus.EXHAUSTED:
+            return
+        reset_at = provider.reset_at
+        self._cancel_provider_reset(provider_index)
+        provider.status = (
+            KeyStatus.ACTIVE if provider_index == self._active_index else KeyStatus.UNUSED
+        )
+        provider.exhausted_at = None
+        provider.reset_at = None
+        provider.scope = None
+        if self._reset_at is not None and self._reset_at == reset_at:
+            self._reset_at = None
+        self._persist()
 
     def _persist(self) -> None:
         snap = AuthStateSnapshot(
@@ -2047,6 +2041,7 @@ class _ProbeSettings(NamedTuple):
 def _probe_settings(runtime: str, default_runtime: str) -> _ProbeSettings:
     """按 effective runtime 一次判定探测查询参数。"""
     from workflow_controller.driver.factory import resolve_runtime
+    from workflow_controller.driver.protocol import READ_ONLY_BASE_DISALLOWED_TOOLS
 
     codex_probe = resolve_runtime(runtime, default=default_runtime) == "codex_cli"
     if codex_probe:
@@ -2061,7 +2056,7 @@ def _probe_settings(runtime: str, default_runtime: str) -> _ProbeSettings:
         codex_probe=False,
         max_turns=1,
         allowed_tools=["Read"],
-        disallowed_tools=list(PROBE_DISALLOWED_TOOLS),
+        disallowed_tools=list(READ_ONLY_BASE_DISALLOWED_TOOLS),
         permission_mode="",
     )
 
@@ -2218,6 +2213,63 @@ async def _resolve_settings_entry(
         model_catalog_path,
     )
     return key, entry, candidate
+
+
+def _resolve_custom_name(
+    existing: AuthProvider | None,
+    entry: dict[str, str],
+    position: int,
+    claimed_custom_names: set[str],
+) -> str:
+    """解析条目自定义名并登记占用：重复即拒，缺省时继承旧名或自动命名。
+
+    整池提交：已有条目优先继承旧名（旧客户端未回传时不重测不重名）；
+    新条目模型名未被任何自定义名占用即自动命名，否则要求手动输入。
+    模型是可选字段：空模型以条目序号命名，不强制手动输入。
+    """
+    custom_name = entry["custom_name"]
+    if custom_name:
+        if custom_name in claimed_custom_names:
+            raise ValueError(f"自定义名重复：{custom_name}")
+    else:
+        inherited = (existing.custom_name or "").strip() if existing else ""
+        model_name = entry["model"].strip()
+        auto_name = model_name or f"provider-{position + 1}"
+        if inherited and inherited not in claimed_custom_names:
+            custom_name = inherited
+        elif auto_name not in claimed_custom_names:
+            custom_name = auto_name
+        elif model_name:
+            raise ValueError(f"模型名 {auto_name} 已被自定义名占用，请输入自定义名")
+        else:
+            raise ValueError(f"自动命名 {auto_name} 已被占用，请输入自定义名")
+    claimed_custom_names.add(custom_name)
+    return custom_name
+
+
+def _report_validation_outcome(
+    result: dict[str, Any], existing: AuthProvider | None, entry: dict[str, str]
+) -> None:
+    """校验结果处置：新条目失败即拒；已有条目保存态降级为告警日志。"""
+    if not result.get("success"):
+        error = (
+            result["worker"].get("error")
+            or result["reviewer"].get("error")
+            or "no usable worker or reviewer capability"
+        )
+        if existing is None:
+            raise ValueError(f"provider validation failed: {error}")
+        logger.warning(
+            "existing provider %s validation failed (saved state): %s",
+            entry["model"] or "provider",
+            error,
+        )
+    elif result["worker"].get("status") != ValidationStatus.VALID.value:
+        logger.warning(
+            "provider %s worker validation failed (saved reviewer-only): %s",
+            entry["model"] or "provider",
+            result.get("error") or "unknown error",
+        )
 
 
 def _existing_validations_match(existing: AuthProvider, fingerprint: str) -> bool:

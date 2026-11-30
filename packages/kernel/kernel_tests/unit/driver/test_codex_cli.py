@@ -19,6 +19,7 @@ import contextlib
 import json
 import logging
 from collections import deque
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -30,10 +31,12 @@ from workflow_controller.driver.codex_cli import (
     CodexCLIDriver,
     _build_args,
     _codex_config_overrides,
+    _codex_hook_invocation,
     _codex_line_to_events,
     _codex_proc_env,
     _codex_subagent_fact,
     _drain_stderr,
+    _resolve_codex_reset_at,
     _stderr_tail_text,
 )
 from workflow_controller.driver.hooks import (
@@ -96,7 +99,7 @@ async def _query_with_managed_hooks(
         env=_QUERY_ENV,
         hooks=DriverHooks(
             session_id="session-1",
-            file_change_hook_url="http://127.0.0.1:18765",
+            hook_server_base_url="http://127.0.0.1:18765",
             runtime_hook_config_valid=lambda: writer.is_managed(tmp_path),
         ),
     ):
@@ -586,6 +589,8 @@ class TestCodexProcEnv:
             EventType.ERROR,
         ]
         assert events[0].data["limit_signal"]["kind"] == kind
+        if kind == "rejected":
+            assert events[0].data["limit_signal"]["reset_at"] is not None
         assert events[0].data["raw"] == message
 
     @pytest.mark.parametrize("message", ["authentication failed", "HTTP 429"])
@@ -598,6 +603,18 @@ class TestCodexProcEnv:
             EventType.ERROR,
         ]
         assert events[1].data["error"] == message
+
+    def test_codex_rate_limit_reset_time_uses_hint_or_five_hour_fallback(self):
+        now = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+
+        hinted = _resolve_codex_reset_at(
+            "HTTP 429: too many requests. Try again at 18:30",
+            now=now,
+        )
+        fallback = _resolve_codex_reset_at("HTTP 429: too many requests", now=now)
+
+        assert hinted == now.replace(hour=18, minute=30)
+        assert fallback == now + timedelta(hours=5)
 
 
 class TestCodexGateConfig:
@@ -1783,6 +1800,20 @@ async def test_query_rejects_changed_hooks_before_spawn(tmp_path, monkeypatch):
 
     assert events[-1].data["reason"] == "rejected_params"
     assert "managed" in events[1].data["error"]
+
+
+def test_query_rejects_invalid_hook_url(tmp_path):
+    writer = CodexHookConfigWriter()
+    writer.prepare(tmp_path)
+
+    with pytest.raises(ValueError, match="HTTP URL with host and port"):
+        _codex_hook_invocation(
+            DriverHooks(
+                session_id="session-1",
+                hook_server_base_url="https://127.0.0.1:18765",
+                runtime_hook_config_valid=lambda: writer.is_managed(tmp_path),
+            ),
+        )
 
 
 def test_codex_proc_env_drops_host_provider_secrets(tmp_path, monkeypatch):

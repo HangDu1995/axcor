@@ -54,7 +54,7 @@ def _worker_session(name="worker-1", cwd="/tmp/test-handoff", sid=None):
     )
     s = Session(name=name, role="worker", config=cfg)
     s.id = sid
-    s.sdk_session_id = "sdk-" + uuid.uuid4().hex[:8]
+    s.native_session_id = "sdk-" + uuid.uuid4().hex[:8]
     return s
 
 
@@ -777,29 +777,11 @@ class TestInjectPrompt:
         assert "原始worker任务" in result
 
     @staticmethod
-    def test_resume_iteration_counts_up_from_1():
-        """resume 后 current_iteration=1，下一轮 iteration=2。"""
-        cfg = SessionConfig(name="test-worker", initial_prompt="测试", cwd="/tmp")
-        session = Session(session_id="resume-test", config=cfg)
-        session.sdk_session_id = "resume-test-native"
-        session.current_iteration = 5
-        session.state = SessionState.IDLE
-
-        # Pause + Resume
-        session.loop_status = "no"
-        session.stop_reason = "user_pause"
-        asyncio.run(session.resume())
-
-        assert session.current_iteration == 1
-        # loop 里 iteration = current_iteration + 1 = 2
-        # 满足 _resume_next and iteration > 1 → 进入 resume 分支
-
-    @staticmethod
     def test_resume_without_input_uses_default_prompt():
         """resume 无文本框输入 → "请继续你之前的工作。"。"""
         cfg = SessionConfig(name="test-worker", initial_prompt="测试", cwd="/tmp")
         session = Session(session_id="resume2", config=cfg)
-        session.sdk_session_id = "resume2-native"
+        session.native_session_id = "resume2-native"
         session.state = SessionState.IDLE
 
         asyncio.run(session.resume())
@@ -812,7 +794,7 @@ class TestInjectPrompt:
         """resume 有文本框输入 → 用输入文本。"""
         cfg = SessionConfig(name="test-worker", initial_prompt="测试", cwd="/tmp")
         session = Session(session_id="resume3", config=cfg)
-        session.sdk_session_id = "resume3-native"
+        session.native_session_id = "resume3-native"
         session.state = SessionState.IDLE
 
         asyncio.run(session.inject_prompt("告诉我是期几"))

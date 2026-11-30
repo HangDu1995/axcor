@@ -37,12 +37,12 @@ class Event:
 | | `TOOL_CALL` | 工具调用摘要（tool_use_id+name+arg+is_error）| 三路 driver + HookServer `_emit_tool_call` | 前端展示（VirtualLog 唯一渲染入口）|
 | **消息** | `ASSISTANT_MESSAGE` | LLM 文本输出 | driver | loop 疑问检测、reviewer、前端 |
 | | `NOTIFICATION` | 系统消息（**纯展示性 notification 拋余桶**：CLI `/hooks/notification` payload、SDK `thinking_tokens` 遥测等；不再承载 iteration 起停——生命周期已拆出 ITERATION_START/END）| driver、HookServer `/hooks/notification` | 前端 |
-| | `ITERATION_START` | driver 单次 query() 调用开始、首次给出 sdk/cli session id（resume 前置）| driver（opencode `id_ready.set()` 时刻、SDK SystemMessage 带 session_id 子类、CLI stdout `subtype=init`）、HookServer `/hooks/session-start` | `_register_session`（类型化 observe 此类型存 sdk_session_id） |
-| | `ITERATION_END` | driver 单次 query() 调用结束、sdk session id 不再可用（driver 层、per-iteration；与编排层 `session_complete` 区分）| driver（opencode/SDK/CLI 的 query 末尾、异常路径）、HookServer `/hooks/session-end` | 插件 `bus.observe(ITERATION_END, handler)` |
+| | `ITERATION_START` | driver 单次 query() 调用开始、首次给出 sdk/cli session id（resume 前置）| driver（opencode `id_ready.set()` 时刻、SDK SystemMessage 带 session_id 子类、CLI stdout `subtype=init`）、HookServer `/hooks/session-start` | `_register_session`（类型化 observe 此类型存 native_session_id） |
+| | `ITERATION_END` | driver 单次 query() 调用结束、native session id 不再可用（driver 层、per-iteration；与编排层 `session_complete` 区分）| driver（opencode/SDK/CLI 的 query 末尾、异常路径）、HookServer `/hooks/session-end` | 插件 `bus.observe(ITERATION_END, handler)` |
 | | `USER_MESSAGE` | 用户输入 | driver（opencode 不回显用户输入，主动发）| 前端展示 |
 | | `STEP_FINISH` | step/turn 结果（含 usage）| driver | auth_rotator、breather（抽 usage）、reviewer |
 | | `ERROR` | 错误（**可观测日志**）| driver | 前端展示；LimitDetector 不消费（限流信号已由 driver 翻成 `RATE_LIMIT`，ERROR 不再承载轮换决策）|
-| | `RATE_LIMIT` | **driver 无关的归一化限流事件**（`data.limit_signal={kind,scope,reset_at,utilization,source}` + `data.raw` 原生负载）| 三路 driver（claude_cli 结构化 `rate_limit_info` / claude_sdk 异常文本正则 / opencode error dict `statusCode`）| LimitDetector（on_rate_limit / on_limit_detected / on_quota_warning）|
+| | `RATE_LIMIT` | **driver 无关的归一化限流事件**（`data.limit_signal={kind,scope,reset_at,utilization,source}` + `data.raw` 原生负载）| 四路 driver（claude_cli 结构化 `rate_limit_info` / claude_sdk 异常文本正则 / opencode error dict `statusCode` / codex_cli 错误文本）| LimitDetector（on_rate_limit / on_limit_detected / on_quota_warning）|
 | **子代理** | `SUBAGENT_START` | 子代理启动 | orchestrator | watchdog、前端 |
 | | `SUBAGENT_PROGRESS` | 子代理增量消息流（opencode 轮询、claude 暂未支持）| orchestrator | watchdog、前端 |
 | | `SUBAGENT_STOP` | 子代理结束（含 token/content/messages）| orchestrator | watchdog、breather（handoff 检查时机）、前端 |
@@ -81,7 +81,7 @@ class Event:
 > **ITERATION_START / ITERATION_END vs `session_complete` 的层级区分**
 > 三个事件表达不同层级的生命周期：
 > - `ITERATION_START` / `ITERATION_END` — **driver 层、per-iteration**：单次 driver
->   `query()` 调用的起止 + sdk session id 颁发/失效。一个 session 在 loop 模式下
+>   `query()` 调用的起止 + native session id 颁发/失效。一个 session 在 loop 模式下
 >   会有 N 对 ITERATION_START/END（每 iteration 一对），resume 前置由
 >   ITERATION_START 携带的 `session_id` 字段承担（`_register_session` 类型化
 >   observe 此类型）。命名取「iteration」而非「session」是为了与下面的
@@ -318,7 +318,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 `src/workflow_controller/api/event_api.py:38`
 
-纯代理 EventStoreRouter，提供两个方法供 SSE 和 Web API（控制台侧）调用：
+纯代理 EventStoreRouter，提供两个方法供 SSE 和内核 HTTP API（`api/http/routes`）调用：
 
 - `get_since(last_ts, session_id="")` → `(new_ts, list[EventInfo])`：timestamp 高水位增量查询
 - `get_recent(limit=50)` → `list[EventInfo]`：跨库最近 N 条
@@ -331,7 +331,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 `src/workflow_controller/hooks/server.py`
 
-8 个 hook 路由（port 18765），handler → event 映射：
+8 个 hook 路由（默认 port 18765，可用 `--hook-port` 指定），handler → event 映射：
 
 | HTTP 路由 | 发 event_type | 备注 |
 |-----------|---------------|------|
@@ -432,7 +432,7 @@ opencode 的 task 工具在一个已完成 tool_use 事件里（call + result �
 
 ### 5.3 SSE 推送
 
-`web/routes/sse_routes.py`（控制台侧）
+`src/workflow_controller/api/http/routes/sse_routes.py`（内核 HTTP 表现层；`workflow-controller serve` 与控制台 `web` 共用同一实现）
 
 SSE 不走 EventBus 观察者，而是 250ms 轮询 `api.event.get_since(last_event_ts)`：
 

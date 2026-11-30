@@ -21,13 +21,35 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from pathlib import Path
 
     from workflow_controller.driver.hooks import DriverHooks
     from workflow_controller.session.events import Event
 
 
+# 只读评估/探测禁用的工具基表：驱动默认评估查询与 auth 探测共用。
+READ_ONLY_BASE_DISALLOWED_TOOLS = [
+    "Bash",
+    "Write",
+    "Edit",
+    "Skill",
+    "Task",
+    "TodoWrite",
+    "AskUserQuestion",
+    "WebFetch",
+    "WebSearch",
+    "NotebookEdit",
+    "Glob",
+    "Grep",
+]
+
+
 class Driver(ABC):
     """Abstract driver for running an AI coding agent."""
+
+    #: 反馈评估的默认模型；基类保持运行时中立（空串交各驱动自决），
+    #: Claude 驱动覆写为各自默认模型，opencode 走其配置默认。
+    evaluation_default_model: str = ""
 
     def __init__(self, *, permission_mode: str = "bypassPermissions") -> None:
         self._permission_mode = permission_mode
@@ -64,6 +86,23 @@ class Driver(ABC):
         """
         ...
 
+    def query_for_evaluation(
+        self, prompt: str, *, model: str | None, env: dict[str, str]
+    ) -> AsyncIterator[Event]:
+        """Query once for a feedback evaluation with the evaluation tool restrictions.
+
+        模型缺省时回退到各驱动自带的 ``evaluation_default_model``，
+        基类不声明 Claude 专属默认。
+        """
+        return self.query(
+            prompt,
+            model=model or self.evaluation_default_model,
+            max_turns=1,
+            allowed_tools=[],
+            disallowed_tools=[*READ_ONLY_BASE_DISALLOWED_TOOLS, "NotebookRead", "Read"],
+            env=env,
+        )
+
     @abstractmethod
     async def stop(self) -> None:
         """Kill the running agent."""
@@ -82,9 +121,19 @@ class Driver(ABC):
         """
         ...
 
-    def update_session_title(self, sdk_session_id: str, name: str) -> bool:
+    def update_session_title(self, native_session_id: str, name: str) -> bool:
         """Driver-agnostic title seam: opencode overrides (sqlite UPDATE), SDK/CLI
         inherit this noop. Orchestrator delegates here (no direct runtime-DB
         access). Returns False if no row was renamed (no DB / not written yet).
         """
         return False
+
+    def refresh_hooks(  # noqa: B027
+        self,
+        project_dir: Path,
+        *,
+        hook_server_active: bool,
+        hook_server_host: str,
+        hook_server_port: int,
+    ) -> None:
+        """Prepare runtime-local hook configuration before activation."""

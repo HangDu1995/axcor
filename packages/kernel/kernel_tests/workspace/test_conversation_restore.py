@@ -192,11 +192,11 @@ async def test_restorer_prepare_truncates_and_seeds(tmp_path: Path) -> None:
         / "claude"
         / "projects"
         / _project_key_of(tmp_path / "ws")
-        / f"{data.resume_sdk_session_id}.jsonl"
+        / f"{data.resume_native_session_id}.jsonl"
     )
     rows = [json.loads(line) for line in seed.read_text(encoding="utf-8").splitlines()]
     assert [row["uuid"] for row in rows] == ["msg-user"]
-    assert all(row["sessionId"] == data.resume_sdk_session_id for row in rows)
+    assert all(row["sessionId"] == data.resume_native_session_id for row in rows)
     assert started == []
 
 
@@ -216,7 +216,7 @@ async def test_restorer_bind_creates_session_with_binding_metadata(tmp_path: Pat
         "node-a:before_child:node-a-g1",
     )
     created = started[0]
-    assert created["resume_sdk_session_id"] == data.resume_sdk_session_id
+    assert created["resume_native_session_id"] == data.resume_native_session_id
     assert created["plugin_metadata"]["workspace_restore"] == {
         "run_id": "run-1",
         "scope_id": "node-a",

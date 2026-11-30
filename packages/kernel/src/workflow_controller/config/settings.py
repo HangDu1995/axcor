@@ -32,6 +32,7 @@ class HookConfig(BaseModel):
 
 
 ThinkingMode = Literal["disabled", "enabled", "adaptive", "omitted"]
+MIN_REVIEWER_MAX_TOKENS = 2048
 
 
 def _migrate_thinking_enabled(data: Any) -> Any:
@@ -78,6 +79,7 @@ class SessionReviewerConfig(BaseModel):
     timeout_seconds: float = 300.0
     thinking_mode: ThinkingMode = "disabled"
     thinking_budget_tokens: int = 2048
+    max_tokens: int = MIN_REVIEWER_MAX_TOKENS
     task_goal: str = DEFAULT_TASK_GOAL
 
     @model_validator(mode="before")
@@ -167,8 +169,11 @@ class SessionConfig(BaseModel):
 
 
 class HookServerConfig(BaseModel):
+    """Hook Server 配置；端口不属于 YAML，由 CLI 启动参数提供。"""
+
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = True
-    port: int = 18765
     host: str = "localhost"
 
 
@@ -178,6 +183,7 @@ class ReviewerConfig(BaseModel):
     timeout_seconds: float = 300.0
     thinking_mode: ThinkingMode = "disabled"
     thinking_budget_tokens: int = 2048
+    max_tokens: int = MIN_REVIEWER_MAX_TOKENS
     # Default to the project-wide DEFAULT_TASK_GOAL so reviewer is never
     # initialised with an empty grounding section, even if the yaml is
     # missing the `reviewer:` block entirely (e.g. created by Save Path
@@ -212,6 +218,7 @@ class WatchdogConfig(BaseModel):
 
 # 用户可见品牌名默认值：侧边栏标识、浏览器标签标题、Swagger 标题与 CLI help 头共用。
 DEFAULT_BRAND_NAME = "Workflow Controller"
+DEFAULT_HOOK_SERVER_PORT = 18765
 
 
 class AppConfig(BaseModel):

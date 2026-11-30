@@ -43,10 +43,16 @@ def resolve_runtime(runtime: str | None = None, *, default: str | None = None) -
     return resolved or "claude_sdk"
 
 
-def create_driver(runtime: str | None = None, **kwargs: Any) -> Driver:
+def create_driver(
+    runtime: str | None = None, *, for_provider_probe: bool = False, **kwargs: Any
+) -> Driver:
     """Create a Driver instance for the given runtime.
 
     Priority: WORKFLOW_CONTROLLER_DRIVER env var > config runtime > default.
+
+    ``for_provider_probe`` 仅对 ``claude_cli`` runtime 生效（provider 探测关闭
+    workspace 信任预写），其他 runtime 忽略该标志；与显式 ``pre_trust`` kwarg
+    同时传入时按冲突报错，避免静默覆盖调用方的取值。
 
     Supported runtimes:
     - claude_sdk / claude_code: Claude Agent SDK (in-process)
@@ -58,6 +64,8 @@ def create_driver(runtime: str | None = None, **kwargs: Any) -> Driver:
     cli_wrapper = kwargs.pop("cli_wrapper", "")
     if cli_wrapper not in ("", "cpx"):
         raise ValueError(f"Unsupported CLI wrapper: {cli_wrapper!r}")
+    if for_provider_probe and "pre_trust" in kwargs:
+        raise ValueError("for_provider_probe conflicts with an explicit pre_trust kwarg")
     if resolved in ("claude_sdk", "claude_code"):
         from workflow_controller.driver.claude_sdk import ClaudeSDKDriver
 
@@ -67,6 +75,8 @@ def create_driver(runtime: str | None = None, **kwargs: Any) -> Driver:
 
         if cli_wrapper == "cpx":
             kwargs["command_prefix"] = ["cpx"]
+        if for_provider_probe:
+            kwargs["pre_trust"] = False
         return ClaudeCLIDriver(**kwargs)
     if resolved == "opencode":
         from workflow_controller.driver.opencode import OpenCodeDriver

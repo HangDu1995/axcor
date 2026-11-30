@@ -379,7 +379,7 @@ async def test_restore_session_bound_to_run_scope_new_epoch(
         assert created["config"].run_id == h.run_id
         assert created["config"].initial_prompt == "请继续你之前的工作。"
         assert created["config"].runtime == "claude_sdk"
-        assert created["resume_sdk_session_id"]
+        assert created["resume_native_session_id"]
         assert created["plugin_metadata"]["workspace_restore"] == {
             "run_id": h.run_id,
             "scope_id": "node-a",

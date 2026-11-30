@@ -98,7 +98,7 @@ class ConversationRestoreData:
     """恢复数据（恢复动作阶段产出，不含新会话）。"""
 
     plan: ConversationRestorePlan
-    resume_sdk_session_id: str
+    resume_native_session_id: str
     fork_env: dict[str, str] = field(default_factory=dict)
     first_signal: str = CONTINUE_SIGNAL
     kept_messages: int = 0
@@ -239,21 +239,21 @@ class ConversationRestorer:
         if not any(str(row.get("type")) == "user" for row in kept_rows):
             raise ValueError("截断后对话无用户消息，恢复会话无法续跑")
         # 恢复会话与父会话共用同一工作区目录，种子行无需路径重写
-        new_sdk_session_id = str(uuid.uuid4())
+        new_native_session_id = str(uuid.uuid4())
         fork_config = plan.seed_dir / "claude"
         target = (
             fork_config
             / "projects"
             / claude_project_key(plan.workspace_path)
-            / f"{new_sdk_session_id}.jsonl"
+            / f"{new_native_session_id}.jsonl"
         )
-        await asyncio.to_thread(self._write_seed, source, target, kept_rows, new_sdk_session_id)
+        await asyncio.to_thread(self._write_seed, source, target, kept_rows, new_native_session_id)
         first_signal = CONTINUE_SIGNAL
         if plan.replay_tool_input is not None:
             first_signal = _replay_signal(plan.replay_tool_name, plan.replay_tool_input)
         return ConversationRestoreData(
             plan=plan,
-            resume_sdk_session_id=new_sdk_session_id,
+            resume_native_session_id=new_native_session_id,
             fork_env={"CLAUDE_CONFIG_DIR": str(fork_config)},
             first_signal=first_signal,
             kept_messages=len({indexed[i][1].message_id for i in truncation.kept}),
@@ -286,7 +286,7 @@ class ConversationRestorer:
         }
         session = await self._start(
             config,
-            resume_sdk_session_id=data.resume_sdk_session_id,
+            resume_native_session_id=data.resume_native_session_id,
             plugin_metadata=metadata,
             start_action="restore_session_started",
         )

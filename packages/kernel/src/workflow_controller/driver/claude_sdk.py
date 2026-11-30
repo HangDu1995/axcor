@@ -103,6 +103,8 @@ def _make_transport(prompt: str, options: Any) -> Any:
 class ClaudeSDKDriver(CLIDriverBase):
     """Runs Claude via the claude-agent-sdk library (in-process, no subprocess)."""
 
+    evaluation_default_model = "claude-sonnet-4-6"
+
     def __init__(
         self,
         *,
@@ -577,7 +579,10 @@ async def _sdk_stop_cb(
 ) -> dict[str, Any]:
     if hooks.on_stop is None:
         return {}
-    data = {"last_assistant_message": get_last_text()}
+    data = {
+        "last_assistant_message": get_last_text(),
+        "background_tasks": input_data.get("background_tasks"),
+    }
     result = await hooks.on_stop(hooks.session_id, data)
     return result or {}
 

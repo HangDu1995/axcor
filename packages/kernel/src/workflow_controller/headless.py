@@ -47,6 +47,14 @@ def _emit_stdout(message: str) -> None:
         stream_handler.close()
 
 
+class BootExitError(Exception):
+    """headless boot 失败：携带进程退出码，由主进程入口转 SystemExit。"""
+
+    def __init__(self, exit_code: int) -> None:
+        super().__init__(f"headless boot failed, exit code {exit_code}")
+        self.exit_code = exit_code
+
+
 class HeadlessRunner:
     """Headless 模式 runner。
 
@@ -58,10 +66,12 @@ class HeadlessRunner:
         config: AppConfig,
         config_path: str = "workflow-controller-config.yaml",
         settings_dir: str | None = None,
+        hook_port: int | None = None,
     ) -> None:
         self._config = config
         self._config_path = config_path
         self._settings_dir = settings_dir
+        self._hook_port = hook_port
         self._orchestrator: Orchestrator | None = None
         self._api: CoreAPI | None = None
 
@@ -80,10 +90,11 @@ class HeadlessRunner:
                 self._config,
                 _Path(self._config_path),
                 settings_dir=sd,
+                hook_port=self._hook_port,
             )
         except BootError as exc:
             self._emit({"event": "error", "msg": str(exc)})
-            raise SystemExit(3) from None
+            raise BootExitError(3) from None
 
         self._api.session.set_reviewer_mode("auto")
         self._emit_auth_status(self._orchestrator)

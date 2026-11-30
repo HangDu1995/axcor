@@ -151,10 +151,10 @@ def _limit_rotation_args(event: Event) -> tuple[str, datetime | None, str]:
     return scope, reset_at, str(signal.get("source") or "")
 
 
-def _preset_resume_session(session: Session, resume_sdk_session_id: str | None) -> None:
+def _preset_resume_session(session: Session, resume_native_session_id: str | None) -> None:
     """激活前预设 resume 位（首轮 query 恢复种子会话）。"""
-    if resume_sdk_session_id:
-        session.sdk_session_id = resume_sdk_session_id
+    if resume_native_session_id:
+        session.native_session_id = resume_native_session_id
         session.mark_resume_next()
 
 
@@ -209,6 +209,7 @@ def _build_reviewer_runtime_config(
         timeout_seconds=config.timeout_seconds,
         thinking_mode=config.thinking_mode,
         thinking_budget_tokens=config.thinking_budget_tokens,
+        max_tokens=config.max_tokens,
         task_goal=config.task_goal,
     )
 
@@ -218,17 +219,26 @@ def _build_stop_requested_event(
     final_text: str,
     block_key: str,
     role: str,
+    *,
+    background_tasks: object = None,
 ) -> Event:
     """stop_requested 控制事件（角色随池内 session，缺席按 worker）。"""
+    data: dict[str, Any] = {
+        "final_text": final_text,
+        "block_key": block_key,
+        "role": role,
+    }
+    if isinstance(background_tasks, list):
+        data["background_tasks"] = [
+            {key: str(task[key]) for key in ("id", "type", "status") if key in task}
+            for task in background_tasks
+            if isinstance(task, dict)
+        ]
     return Event.create(
         session_id=mig_session_id,
         iteration=0,
         event_type="stop_requested",
-        data={
-            "final_text": final_text,
-            "block_key": block_key,
-            "role": role,
-        },
+        data=data,
     )
 
 
@@ -353,7 +363,7 @@ def _build_session_auto_event(
     session_id: str,
     action: str,
     config: SessionConfig,
-    resume_sdk_session_id: str,
+    resume_native_session_id: str,
 ) -> Event:
     return Event.create(
         session_id=session_id,
@@ -363,7 +373,7 @@ def _build_session_auto_event(
             "action": action,
             "name": config.name,
             "role": config.role,
-            "resume_sdk_session_id": resume_sdk_session_id,
+            "resume_native_session_id": resume_native_session_id,
         },
     )
 
@@ -382,7 +392,7 @@ def _build_file_change_context(
         capture_id=uuid4().hex,
         actor_kind="agent",
         workflow_controller_session_id=session_id,
-        native_session_id=str(data.get("native_session_id") or "") or session.sdk_session_id,
+        native_session_id=str(data.get("native_session_id") or "") or session.native_session_id,
         parent_native_session_id=str(data.get("parent_session_id") or "") or None,
         runtime=session.config.runtime or config.runtime,
         model=session.config.model,

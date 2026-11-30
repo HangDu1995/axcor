@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Workflow Controller CLI — Headless runner + Web UI."""
+"""Workflow Controller CLI — Headless runner、内核 HTTP API 与 Web UI。"""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,7 +39,7 @@ def _load_app_config(config_path: str) -> AppConfig:
 @click.group(invoke_without_command=True)
 @click.pass_context
 def cli(ctx: click.Context) -> None:
-    """Workflow Controller — headless runner + Web UI."""
+    """Workflow Controller — headless runner + HTTP API + Web UI."""
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help())
 
@@ -70,7 +71,7 @@ def cmd_provenance_serve(project: Path, ignore: tuple[str, ...], max_file_bytes:
 )
 @click.pass_context
 def cmd_codex_hook(ctx: click.Context, event: str) -> None:
-    """转发 Codex command hook。"""
+    """转发 Codex 原生 command hook（内部命令，不接受端口参数）。"""
     from workflow_controller.driver.hooks import run_codex_hook
 
     ctx.exit(run_codex_hook(event))
@@ -134,7 +135,12 @@ def cmd_provenance_export_audit_evidence(
     default=None,
     help="Dir with settings.conf + auth_state.json (default: ~/.config/workflow-controller/)",
 )
-@click.option("--port", "-p", default=18765, type=int)
+@click.option(
+    "--hook-port",
+    type=click.IntRange(min=1, max=65535),
+    default=18765,
+    help="Hook server port (default: 18765)",
+)
 @click.option("--headless", is_flag=True, help="(default) JSON lines to stdout (CI/scripts)")
 @click.option("--no-reviewer", is_flag=True)
 @click.option(
@@ -145,7 +151,7 @@ def cmd_provenance_export_audit_evidence(
 def cmd_run(
     config: str,
     settings_dir: str | None,
-    port: int,
+    hook_port: int,
     headless: bool,
     no_reviewer: bool,
     log_level: str | None,
@@ -154,7 +160,6 @@ def cmd_run(
     from workflow_controller.logging_config import configure_logging
 
     app_cfg = _load_app_config(config)
-    app_cfg.hook_server.port = port
     if no_reviewer:
         app_cfg.reviewer.enabled = False
     if log_level is not None:
@@ -165,15 +170,18 @@ def cmd_run(
     import asyncio
 
     click.echo(json.dumps({"event": "info", "msg": f"Logging to {log_path}"}))
-    from workflow_controller.headless import HeadlessRunner
+    from workflow_controller.headless import BootExitError, HeadlessRunner
 
     runner = HeadlessRunner(
         app_cfg,
         config,
         settings_dir=settings_dir,
+        hook_port=hook_port,
     )
     try:
         asyncio.run(runner.run())
+    except BootExitError as exc:
+        raise click.exceptions.Exit(exc.exit_code) from None
     finally:
         asyncio.run(runner.shutdown())
 
@@ -181,6 +189,12 @@ def cmd_run(
 @cli.command("web")
 @click.option("--port", default=18600, type=int, help="Web UI port")
 @click.option("--host", default="127.0.0.1", help="Bind address")
+@click.option(
+    "--hook-port",
+    type=click.IntRange(min=1, max=65535),
+    default=None,
+    help="Hook server port (default: 18765)",
+)
 @click.option("--no-open", is_flag=True, help="Don't open browser")
 @click.option("--dev", is_flag=True, help="Dev mode: Vite HMR frontend + uvicorn reload")
 @click.option(
@@ -206,6 +220,7 @@ def cmd_web(
     ctx: click.Context,
     port: int,
     host: str,
+    hook_port: int | None,
     no_open: bool,
     dev: bool,
     insight: str | None,
@@ -214,6 +229,11 @@ def cmd_web(
     log_level: str | None,
 ) -> None:
     """Start Web UI — Vue 3 SPA + SSE real-time stream."""
+    if hook_port is None:
+        os.environ.pop("WORKFLOW_CONTROLLER_HOOK_PORT", None)
+    else:
+        os.environ["WORKFLOW_CONTROLLER_HOOK_PORT"] = str(hook_port)
+
     # Web/Insight 装配住完整发行包的 web 模块，函数内懒装配保持内核导入链干净
     try:
         from workflow_controller.web.cli import run_web_command
@@ -221,9 +241,48 @@ def cmd_web(
         raise click.ClickException(
             "Web UI is not available in this kernel-only install: "
             "workflow_controller.web is missing. Install the full workflow-controller "
-            "package, or use `workflow-controller run` for headless mode."
+            "package, or use `workflow-controller serve` for the kernel HTTP API "
+            "or `workflow-controller run` for headless mode."
         ) from exc
     run_web_command(ctx, port, host, no_open, dev, insight, insight_port, settings_dir, log_level)
+
+
+@cli.command("serve")
+@click.option("--port", default=18600, type=int, help="HTTP API port")
+@click.option("--host", default="127.0.0.1", help="Bind address")
+@click.option(
+    "--hook-port",
+    type=click.IntRange(min=1, max=65535),
+    default=None,
+    help="Hook server port (default: 18765)",
+)
+@click.option(
+    "--settings-dir",
+    default=None,
+    help="Dir with settings.conf + auth_state.json (default: ~/.config/workflow-controller/)",
+)
+@click.option(
+    "--log-level",
+    default=None,
+    help="Log level: DEBUG, INFO, WARNING, ERROR, CRITICAL (default: INFO)",
+)
+def cmd_serve(
+    port: int,
+    host: str,
+    hook_port: int | None,
+    settings_dir: str | None,
+    log_level: str | None,
+) -> None:
+    """Serve the kernel HTTP API (/api/v1, /docs) — no Web UI."""
+    if hook_port is None:
+        os.environ.pop("WORKFLOW_CONTROLLER_HOOK_PORT", None)
+    else:
+        os.environ["WORKFLOW_CONTROLLER_HOOK_PORT"] = str(hook_port)
+
+    # HTTP 表现住 api/http 子包，函数内懒装配保持内核 CLI 导入链干净
+    from workflow_controller.api.http.serve import run_serve_command
+
+    run_serve_command(port, host, settings_dir, log_level)
 
 
 def main() -> int:
@@ -235,7 +294,7 @@ def main() -> int:
         brand = _load_app_config("workflow-controller-config.yaml").brand_name.strip()
     except Exception:
         brand = ""
-    cli.help = f"{brand or DEFAULT_BRAND_NAME} — headless runner + Web UI."
+    cli.help = f"{brand or DEFAULT_BRAND_NAME} — headless runner + HTTP API + Web UI."
     cli()
     return 0
 

@@ -34,12 +34,13 @@ from workflow_controller.driver.claude_events import tool_pair_events
 from workflow_controller.driver.claude_lineage import ClaudeSubagentLineage
 from workflow_controller.driver.cli_base import (
     CLIDriverBase,
-    QueryOptions,
     error_end_events,
     is_stderr_error_line,
     kill_proc_group,
     spawn_failure_events,
 )
+from workflow_controller.hooks.hook_config import HookConfigGenerator
+from workflow_controller.hooks.server import HookServerStartupError
 from workflow_controller.session.usage import context_input_tokens
 
 if TYPE_CHECKING:
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
     from datetime import datetime
 
+    from workflow_controller.driver.cli_base import QueryOptions
     from workflow_controller.driver.hooks import DriverHooks
     from workflow_controller.session.events import Event
 
@@ -70,6 +72,8 @@ class ClaudeCLIExitError(RuntimeError):
 class ClaudeCLIDriver(CLIDriverBase):
     """Runs Claude via the `claude` CLI binary (subprocess)."""
 
+    evaluation_default_model = "claude-sonnet-4-6"
+
     def __init__(
         self,
         *,
@@ -79,6 +83,7 @@ class ClaudeCLIDriver(CLIDriverBase):
         fork_session: bool = False,
         claude_bin: str = "claude",
         command_prefix: list[str] | None = None,
+        pre_trust: bool = True,
     ) -> None:
         super().__init__(permission_mode=permission_mode)
         self._add_dirs: list[str] = add_dirs or []
@@ -86,6 +91,23 @@ class ClaudeCLIDriver(CLIDriverBase):
         self._fork_session: bool = fork_session
         self._claude_bin: str = claude_bin
         self._command_prefix: list[str] = command_prefix or []
+        self._pre_trust = pre_trust
+
+    def refresh_hooks(
+        self,
+        project_dir: Path,
+        *,
+        hook_server_active: bool,
+        hook_server_host: str,
+        hook_server_port: int,
+    ) -> None:
+        """Refresh Claude CLI HTTP hooks and require a live Hook Server."""
+        if not hook_server_active:
+            raise HookServerStartupError("Claude CLI session requires an active Hook Server")
+        HookConfigGenerator(
+            port=hook_server_port,
+            host=hook_server_host,
+        ).write_settings(project_dir.resolve())
 
     @property
     def claude_bin(self) -> str:
@@ -130,59 +152,7 @@ class ClaudeCLIDriver(CLIDriverBase):
             if start["agent_id"]:
                 await hooks.on_subagent_start(session_id, start)
 
-    def query(
-        self,
-        prompt: str,
-        *,
-        system_prompt: str = "",
-        session_id: str = "",
-        permission_mode: str = "",
-        model: str = "",
-        max_turns: int | None = None,
-        iteration: int = 1,
-        hooks: DriverHooks | None = None,
-        env: dict[str, str] | None = None,
-        disallowed_tools: list[str] | None = None,
-        allowed_tools: list[str] | None = None,
-        cwd: str | None = None,
-        agent_name: str = "",
-        pre_trust: bool = True,
-    ) -> AsyncIterator[Event]:
-        """claude_cli 专属覆写：比基类多 ``pre_trust``（workspace 信任预写开关）。"""
-        self._stop_event.clear()
-        opts = QueryOptions(
-            iteration=iteration,
-            session_id=session_id,
-            model=model,
-            cwd=cwd,
-            max_turns=max_turns,
-            allowed_tools=allowed_tools,
-            disallowed_tools=disallowed_tools,
-            permission_mode=permission_mode,
-            env=env,
-            hooks=hooks,
-            system_prompt=system_prompt,
-            agent_name=agent_name,
-        )
-        return self._query_events(prompt, opts, pre_trust=pre_trust)
-
-    def _query_events(
-        self,
-        prompt: str,
-        opts: QueryOptions,
-        *,
-        pre_trust: bool = True,
-    ) -> AsyncIterator[Event]:
-        """返回 claude CLI 查询事件流。"""
-        return self._query_event_stream(prompt, opts, pre_trust=pre_trust)
-
-    async def _query_event_stream(
-        self,
-        prompt: str,
-        opts: QueryOptions,
-        *,
-        pre_trust: bool = True,
-    ) -> AsyncIterator[Event]:
+    async def _query_events(self, prompt: str, opts: QueryOptions) -> AsyncIterator[Event]:
         """执行一次 claude CLI 查询（stream-json 行解析见模块级函数）。"""
         iteration = opts.iteration
         session_id = opts.session_id
@@ -200,9 +170,8 @@ class ClaudeCLIDriver(CLIDriverBase):
         if self._resume and not self._fork_session and cwd:
             preexisting_children = set(_child_transcripts(cwd, self._resume, proc_env))
 
-        # claude -p 在未信任 workspace 会忽略项目 settings 权限与 MCP，spawn 前预置
-        # 信任；探测等以内部 scratch 目录为 cwd 的调用用 pre_trust=False 关闭
-        if pre_trust:
+        # claude -p 在未信任 workspace 会忽略项目 settings 权限与 MCP。
+        if self._pre_trust:
             ensure_workspace_trusted(
                 cwd,
                 home=proc_env.get("HOME"),
@@ -965,7 +934,7 @@ def _parse_system(data: dict[str, Any], session_id: str, iteration: int) -> Even
 
     # CLI stdout `type=system` 行按 subtype 分流：
     # - subtype=init（带 session_id 的起始消息）→ ITERATION_START（resume 前置，
-    #   _register_session observe 此类型存 sdk_session_id）
+    #   _register_session observe 此类型存 native_session_id）
     # - 其余（thinking_tokens 等纯展示性 system 消息）→ NOTIFICATION 拋余桶
     subtype = data.get("subtype", "")
     if subtype == "init" and data.get("session_id"):

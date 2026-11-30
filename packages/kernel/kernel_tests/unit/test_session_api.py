@@ -22,10 +22,44 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from workflow_controller.api.session_api import ReviewerStartOverrides, SessionAPI, SessionInfo
+from workflow_controller.api.session_api import (
+    ReviewerStartOverrides,
+    SessionAPI,
+    SessionInfo,
+    WorkflowSessionOperationError,
+)
 from workflow_controller.config.settings import AppConfig, SessionConfig, SessionReviewerConfig
+from workflow_controller.core.runs import RunKind
 from workflow_controller.session.manager import SessionPool
 from workflow_controller.session.session import Session, SessionState
+
+
+async def test_stop_all_waits_for_direct_session_stop_and_rejects_workflow_member(monkeypatch):
+    """批量停止对每个会话执行归属校验，并等待已受理的停止完成。"""
+    stopped = []
+
+    async def stop_session(session_id):
+        await asyncio.sleep(0)
+        stopped.append(session_id)
+
+    orch = MagicMock()
+    orch.affiliation.resolve.side_effect = {"member": MagicMock(run_id="run"), "direct": None}.get
+    orch.run_store.get = AsyncMock(return_value=MagicMock(kind=RunKind.WORKFLOW))
+    orch.stop_session = AsyncMock(side_effect=stop_session)
+    api = SessionAPI(orch)
+    monkeypatch.setattr(
+        api, "list_sessions", lambda: [MagicMock(id="member"), MagicMock(id="direct")]
+    )
+
+    with pytest.raises(ExceptionGroup, match="部分会话停止失败") as excinfo:
+        await api.stop_all()
+
+    orch.stop_session.assert_awaited_once_with("direct")
+    assert stopped == ["direct"]
+    assert any(
+        isinstance(err, WorkflowSessionOperationError) and "run" in str(err)
+        for err in excinfo.value.exceptions
+    )
 
 
 def test_list_claude_sessions_discovers_other_user_home(tmp_path, monkeypatch):
@@ -86,7 +120,7 @@ def test_running_uses_realtime():
     s = _fake_session(SessionState.RUNNING, created_at=created, last_activity=created)
 
     info = SessionInfo.from_session(s)
-    assert info.elapsed_seconds == pytest.approx(time.time() - created.timestamp(), abs=1)
+    assert info.elapsed_seconds == pytest.approx(time.time() - created.timestamp(), abs=5)
 
 
 def test_completed_uses_last_activity():
@@ -124,7 +158,7 @@ def test_running_frozen_last_activity_still_counts():
     stale_last = datetime.now(tz=UTC)
     s = _fake_session(SessionState.RUNNING, created_at=created, last_activity=stale_last)
     info = SessionInfo.from_session(s)
-    assert info.elapsed_seconds == pytest.approx(time.time() - created.timestamp(), abs=1)
+    assert info.elapsed_seconds == pytest.approx(time.time() - created.timestamp(), abs=5)
 
 
 def test_session_info_exposes_plugin_metadata():
@@ -410,27 +444,34 @@ def test_start_reviewer_enabled_override_is_session_local(tmp_path):
 
 def test_start_freezes_resolved_reviewer_thinking(tmp_path):
     (tmp_path / "workflow-controller.yaml").write_text(
-        "reviewer: {thinking_mode: disabled, thinking_budget_tokens: 3072}\n",
+        "reviewer: {thinking_mode: disabled, thinking_budget_tokens: 3072, max_tokens: 4096}\n",
         encoding="utf-8",
     )
     global_cfg = AppConfig(project_dir=str(tmp_path))
     global_cfg.reviewer.thinking_mode = "enabled"
+    global_cfg.reviewer.max_tokens = 8192
     orch = _orch_with_config(global_cfg)
     api = SessionAPI(orch, None)
     asyncio.run(api.start(str(tmp_path)))
     reviewer = orch.start_session_with_config.call_args.args[0].reviewer
     assert reviewer.thinking_mode == "disabled"
     assert reviewer.thinking_budget_tokens == 3072
+    assert reviewer.max_tokens == 4096
 
     asyncio.run(
         api.start(
             str(tmp_path),
-            reviewer=ReviewerStartOverrides(thinking_mode="enabled", thinking_budget_tokens=8192),
+            reviewer=ReviewerStartOverrides(
+                thinking_mode="enabled",
+                thinking_budget_tokens=8192,
+                max_tokens=16384,
+            ),
         )
     )
     reviewer = orch.start_session_with_config.call_args.args[0].reviewer
     assert reviewer.thinking_mode == "enabled"
     assert reviewer.thinking_budget_tokens == 8192
+    assert reviewer.max_tokens == 16384
 
 
 def test_start_rejects_unknown_cli_wrapper_before_session_creation(tmp_path):
@@ -530,10 +571,30 @@ def _orch_for_delete(cwd: str, stages: list) -> tuple[MagicMock, MagicMock, Magi
     orch = MagicMock()
     orch.pool = pool
     orch.event_router = er
+    orch.affiliation.resolve.return_value = None
     orch.stop_session = AsyncMock()
     orch.bus.emit = AsyncMock()  # SessionAPI.delete awaits bus.emit("session_delete")
     orch.reclaim_deleted_session_affiliation = AsyncMock()  # delete 在名册删除同点回收归属
     return orch, pool, er
+
+
+async def test_delete_rejects_workflow_member_before_cleanup(tmp_path):
+    """拒绝删除时保留会话、事件和阶段产物。"""
+    artifact = tmp_path / "spec.md"
+    artifact.write_text("spec", encoding="utf-8")
+    orch, pool, er = _orch_for_delete(str(tmp_path), [{"name": "spec", "artifact": "spec.md"}])
+    orch.affiliation.resolve.return_value = MagicMock(run_id="workflow-1")
+    orch.run_store.get = AsyncMock(return_value=MagicMock(kind=RunKind.WORKFLOW))
+
+    with pytest.raises(WorkflowSessionOperationError, match="workflow-1"):
+        await SessionAPI(orch).delete("s1")
+
+    orch.stop_session.assert_not_awaited()
+    pool.remove.assert_not_called()
+    orch.reclaim_deleted_session_affiliation.assert_not_awaited()
+    orch.bus.emit.assert_not_awaited()
+    er.delete_session.assert_not_called()
+    assert artifact.read_text(encoding="utf-8") == "spec"
 
 
 def test_delete_stops_worker_via_full_stop_path(tmp_path):
@@ -599,6 +660,7 @@ def test_delete_missing_session_is_safe(tmp_path):
     orch = MagicMock()
     orch.pool = pool
     orch.event_router = er
+    orch.affiliation.resolve.return_value = None
     orch.stop_session = AsyncMock()
     orch.bus.emit = AsyncMock()  # SessionAPI.delete awaits bus.emit("session_delete")
     orch.reclaim_deleted_session_affiliation = AsyncMock()

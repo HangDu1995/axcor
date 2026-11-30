@@ -96,7 +96,7 @@ async def _add_session_roster(
             "name": name or sid,
             "role": "executor",
             "state": "idle",
-            "sdk_session_id": native,
+            "native_session_id": native,
             "config_json": config_json,
             "created_at": "2026-10-19T10:00:00",
             "last_activity": "2026-10-19T10:00:00",
@@ -251,6 +251,20 @@ async def test_validator_accepts_minimal_bundle(tmp_path: Path) -> None:
         (unit / f"{sid}.jsonl").write_text("", encoding="utf-8")
         (unit / f"{sid}.meta.json").write_text("{}", encoding="utf-8")
     validate_bundle(bundle)
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["passed", "failed", "running", "stopped"],
+)
+def test_validator_accepts_reviewer_verification_statuses(
+    tmp_path: Path,
+    status: str,
+) -> None:
+    """graph 导出的 reviewer/verifier 验收状态均符合权威 schema。"""
+    doc = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    doc["data"]["members"][1]["verification"] = {"type": "agent", "status": status}
+    validate_bundle(_write_fixture_bundle(tmp_path, doc))
 
 
 def test_validator_accepts_omitted_workflow_collections(tmp_path: Path) -> None:
