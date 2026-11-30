@@ -447,6 +447,7 @@ Driver (ABC)
   │         allowed_tools, disallowed_tools, permission_mode="", env, hooks)
   │         → AsyncIterator[Event]
   ├── query_for_evaluation(prompt, *, model, env) → AsyncIterator[Event]
+  ├── query_for_worker_probe(prompt, *, model, cwd, env) → AsyncIterator[Event]
   ├── stop() → None
   ├── update_session_title(native_session_id, name) → bool   # concrete noop
   │         default; opencode overrides (sqlite UPDATE), SDK/CLI inherit noop
@@ -454,6 +455,8 @@ Driver (ABC)
 ```
 
 反馈评估通过 `Driver.query_for_evaluation()` 传入提示词、模型和 provider 环境。Driver 负责模型回退、轮数及工具权限。基类默认实现沿用单轮和工具禁用列表且模型回退保持运行时中立（各驱动自带 `evaluation_default_model`：Claude 驱动沿用 `claude-sonnet-4-6`，opencode 走其配置默认）；Codex 使用 provider 模型和只读沙箱。
+
+Provider 校验通过 `Driver.query_for_worker_probe()` 启动 worker 探测。`AuthRotator` 负责提供提示词、选择模型和环境、处理超时、清理进程并记录验证结果。Driver 负责探测参数、权限和事件流边界。默认使用单轮和工具限制，在首个成功的助手消息或步骤结果处结束。探测通过工厂的 `for_provider_probe=True` 创建驱动，Claude CLI 因此跳过项目目录信任预写。Codex 使用只读沙箱，成功事件到达后继续读取事件流，让子进程完成写入。
 
 四个实现：
 
@@ -469,6 +472,8 @@ Driver (ABC)
 > **CLI workspace 信任预置**：Claude Code headless（`claude -p`）在从未被交互式信任过的 workspace 里会忽略 `.claude/settings.json` 的 `permissions.allow` 条目与项目级 MCP 服务（"this workspace has not been trusted"），导致 allowedTools、hooks（reviewer 的 stop hook 通道）与 MCP 全部失效。worker 目录由用户显式选定，Claude CLI 驱动在 spawn 前把解析后的 cwd 以 `projects[<cwd>].hasTrustDialogAccepted: true` 预写入 `~/.claude.json`（等价于代用户接受一次信任弹窗），settings.json / hooks / MCP 立即生效；仅显式传入 cwd 时预写，cwd 为 None 或空串（auth 探活、feedback 评估等未选定 workspace 的调用）时跳过——若回退守护进程自身 cwd，Claude Code 的信任判定沿父目录继承，等效把该目录整棵子树静默写入用户全局信任配置。provider worker 探测通过 `create_driver(runtime, for_provider_probe=True)` 创建专用驱动实例。工厂仅为 Claude CLI 探测实例关闭信任预写，无论探测使用显式 cwd 还是内部 scratch 临时目录，均跳过该写入。预写策略在驱动构造时确定，Claude CLI 直接继承 `CLIDriverBase.query()`，探测和普通查询共用驱动接口。写入幂等且 best-effort：已有信任标记直接跳过；文件缺失则创建最小结构；JSON 损坏或读写失败只告警、不阻断会话启动；原子替换（同目录临时文件 + `os.replace`，保留原文件 mode）避免半写；并发会话写同一文件的最坏情况是某个标记丢失，由该会话下一轮 query 自愈重写。HOME 取子进程生效环境（env 可覆盖），`CLAUDE_CONFIG_DIR` 存在时配置文件改落该目录；相对的 `CLAUDE_CONFIG_DIR` 按解析后的 workspace cwd 拼接（子进程以该 cwd 运行、按同基准解析相对路径），预写才落在子进程实际读取的位置。该修复仅覆盖 claude_cli runtime，其他 runtime 无此文件语义。
 
 运行时通过 `driver/factory.py` 的 `create_driver(runtime=...)` 选择（支持 `claude_sdk` / `claude_cli` / `opencode` / `codex_cli`）。`WORKFLOW_CONTROLLER_DRIVER` env 可在启动时覆盖。`driver/` 之外的代码不直接 import `claude_agent_sdk` / spawn `claude` / spawn `opencode` / spawn `codex`。
+
+> **`resolve_runtime` / `runtime_resolver` 的引用点由架构门禁固定**（`tests/architecture/test_resolve_runtime_call_sites.py`）：生产代码对它们的引用限定在批准清单（工厂、配置查询与回放入口），现有执行层引用按基线只减不增；执行行为请通过 Driver 接口。
 
 > **`query` 的 `hooks: DriverHooks`（`driver/hooks.py`）是 in-process 通道**：SDK/opencode 驱动经它把 tool-use / stop 拦截路由给 reviewer；CLI 驱动（`claude_cli` / `codex_cli`）忽略它（claude_cli 走 HTTP hook server，codex_cli 当前无同步 hook/approval 回调入口，权限由 `--sandbox` 表达：`bypassPermissions` → `danger-full-access`，`acceptEdits` → `workspace-write`，`default` / `read-only` / `plan` → `read-only`；`codex exec` 强制 `approval_policy: never`，审批门禁动作 fail-closed，不依赖 `--approve-for-me`）。两条通道最终都汇入 `orchestrator._decide_pre_tool_use` / `_decide_stop`。`DriverHooks.get_overlays()`（**单一**回调，返回 `{"subagent_hints": {type: [hint,...]}, "instructions": [...]}`）是 prompt overlay 的拉取通道——仅 opencode driver 消费（bake 进 system prompt / `instructions` config），SDK/CLI 拿到空 dict。旧 `get_subagent_hints` / `get_session_instructions` 退化为 deprecated 转发属性（`__post_init__` 双向 shim：构造时只给了 `get_overlays` 则自动转发两个旧的；只给了旧的则合成 `get_overlays`），保旧调用方/测试不改。reviewer 侧的 4 个控制事件拦截器提取到 `core/reviewer.py:ReviewerInterceptor`（priority=0），orchestrator 经 `ReviewerHost` 协议供其读取 live reviewer / mode / loop 状态（`restart_reviewer` / `set_reviewer_mode` 无需重新注册）。
 
