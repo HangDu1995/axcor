@@ -153,14 +153,18 @@ class WorkspaceRepository:
         self.workspaces_dir = self.tree_dir / "workspaces"
 
     def workspace_dir_for(self, scope_key: str) -> Path:
-        """Keep historical worktrees and avoid URI escapes in new CLI paths."""
+        """作用域键的默认工作区目录：新名把转义字节写作 ~XX（免被 CLI 按 URL 解码）。
+
+        结果依赖文件系统当前状态（升级前的 %XX 旧目录存在且新目录未建时沿用旧名），
+        同一键可随目录出现/消失解析出不同路径：调用方须每次重新求值，不得跨
+        创建/释放周期缓存；Git 分支名仍用 %XX 转义。
+        """
         escaped = _escape_scope_key(scope_key)
         legacy = self.workspaces_dir / escaped
         if "%" not in escaped:
             return legacy
         safe = self.workspaces_dir / escaped.replace("%", "~")
-        # Existing worktrees and interrupted creates retain their original
-        # location. The scope key and Git branch names are unchanged.
+        # 既有工作区与中断建区的残留保持原落点
         return legacy if legacy.exists() and not safe.exists() else safe
 
     def scope_branch_for(self, scope_key: str) -> str:

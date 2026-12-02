@@ -21,6 +21,7 @@ import os
 import subprocess
 import tarfile
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 
 import pytest
 
@@ -35,7 +36,6 @@ from workflow_controller.core.workspace import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
-from urllib.parse import unquote
 
 WRITER_LOCAL_PATHSPECS = ("op/build", "*.log")
 
@@ -216,6 +216,7 @@ async def test_scope_key_with_colon_maps_to_valid_branch(tmp_path: Path) -> None
     assert workspace.scope_key == "gen:child-w1"
     assert workspace.branch == "scope/gen%3Achild-w1"
     assert workspace.path == repository.workspaces_dir / "gen~3Achild-w1"
+    # 记录故障模式：OpenCode 等 CLI 按 URL 解码目录名时，~XX 不被改写、仍命中真实目录
     assert (repository.workspaces_dir / unquote(workspace.path.name)).is_dir()
     _run_git(["check-ref-format", "--branch", workspace.branch], repository.repo_dir)
     assert await repository.resolve_ref(f"refs/heads/{workspace.branch}") == workspace.base_commit
@@ -240,7 +241,7 @@ async def test_scope_key_with_escape_sequence_stays_distinct(tmp_path: Path) -> 
 
 
 def test_reuse_existing_percent_encoded_scope_directory(tmp_path: Path) -> None:
-    """Continue to locate worktrees created before the path encoding change."""
+    """沿用路径编码切换前以 %XX 创建的旧目录名。"""
     repository = WorkspaceRepository(tmp_path, "run-id")
     workspace = repository.workspaces_dir / "gen%3Achild-w1"
     workspace.mkdir(parents=True)
