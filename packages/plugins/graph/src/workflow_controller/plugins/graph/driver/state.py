@@ -344,6 +344,24 @@ class GraphState:
                 self._data["nodes"].pop(nid, None)
         self._checkpoint()
 
+    def apply_reloaded_definition(
+        self,
+        removed: list[str],
+        added: list[str],
+        gen: int,
+        subgraphs: Mapping[str, list[dict]],
+    ) -> None:
+        """一次落盘更新生效节点和子图拓扑，保留已归档的旧代节点。"""
+        with self._lock:
+            nodes = self._data["nodes"]
+            for node_id in removed:
+                del nodes[node_id]
+            for node_id in added:
+                nodes[node_id] = {**default_node(), "gen": gen}
+            for node_id, topology in subgraphs.items():
+                nodes[node_id]["subgraph_nodes"] = topology
+        self._checkpoint()
+
     def append_output(self, node_id: str, line: str) -> None:
         with self._lock:
             info = self._data["nodes"][node_id]
