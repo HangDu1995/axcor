@@ -511,6 +511,10 @@ class RunAPI:
         program_path 缺省重读 run 的原始程序位置，显式新路径按新位置重读。
         传 rollback_operation_id 时，驱动可据已完成的回滚回执受理删点换装。
         """
+        if rollback_operation_id is not None and (
+            not isinstance(rollback_operation_id, str) or not rollback_operation_id.strip()
+        ):
+            raise ValueError("rollback_operation_id 需为非空字符串")
         try:
             return await self._coord.reload_run_definition(
                 run_id, program_path, rollback_operation_id=rollback_operation_id

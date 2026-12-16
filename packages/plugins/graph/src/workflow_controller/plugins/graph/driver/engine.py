@@ -1909,6 +1909,8 @@ class GraphDriver:
     def _apply_reload_definition(self, args: Mapping[str, Any]) -> dict[str, Any]:
         """暂停时换装定义，按已完成的回滚回执移除被替换的主图节点。"""
         if not self.maintenance_paused:
+            if self._resume_pending:
+                raise ValueError("暂停中的 run 正在恢复，暂不能重载定义（请等恢复完成后再暂停）")
             raise ValueError("运行中的 run 不允许重载定义（仅暂停态受理，请先暂停）")
         program = args.get("program")
         if not isinstance(program, translator.GraphProgram):
@@ -1929,7 +1931,7 @@ class GraphDriver:
             and not info.get("workspace_scope_id")
             and node_id not in self._nodes
         }
-        generation = receipt["new_gen"] if receipt else 0
+        generation = receipt["new_gen"] if receipt else self._state.max_gen()
         removable = frozenset(
             node_id
             for node_id in (receipt["reset"] if receipt else ())
@@ -1956,7 +1958,7 @@ class GraphDriver:
         for generator_id, prefixed in args.get("subgraph_plans") or ():
             program.dag.add_nodes(prefixed, parent_node_id=generator_id)
             subgraphs[generator_id] = subgraph_topology(prefixed)
-        if receipt and (removed or added):
+        if receipt:
             # 已消费过旧输入的保留节点，需先回滚才能接上不同的依赖。
             old_edges, new_edges = set(self._dag.edges), set(program.dag.edges)
             blocked = sorted(

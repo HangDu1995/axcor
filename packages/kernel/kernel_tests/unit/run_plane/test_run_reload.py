@@ -265,3 +265,22 @@ async def test_reload_api_translates_missing_runtime_to_state_error(tmp_path: Pa
     api = RunAPI(harness.coord)
     with pytest.raises(RunApiInvalidStateError):
         await api.reload_run_definition(run_id)
+
+
+async def test_reload_api_rejects_invalid_rollback_operation_id(tmp_path: Path) -> None:
+    """非 HTTP 调用方传非字符串回执 ID：在翻译/冻结等任何 I/O 前拒绝，不留冻结候选目录。"""
+    from workflow_controller.api.run_api import RunAPI
+
+    harness = ReloadHarness(tmp_path, ReloadFactory())
+    run_id = await harness.start()
+    await harness.coord.pause_run(run_id)
+
+    api = RunAPI(harness.coord)
+    for invalid in ("", "  ", 123):
+        with pytest.raises(ValueError, match="rollback_operation_id 需为非空字符串"):
+            await api.reload_run_definition(run_id, rollback_operation_id=invalid)
+
+    assert harness.factory.reload_calls == []
+    program_dir = harness.coord.run_data_root(run_id) / "program"
+    assert list(program_dir.glob("reload-*")) == []
+    await harness.coord.stop_run(run_id)
