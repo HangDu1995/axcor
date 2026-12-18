@@ -697,7 +697,7 @@ graph 驱动与内核之间经 SDK（`plugin/workspace.py`）的动作与通知�
 
 ### 14.3 HTTP
 
-外部控制器通过 `POST /api/v1/runs/{id}/driver/op` 提交回滚和查询操作。候选需要替换节点时，给同一入口传 `op: reload_definition`，在 `args` 中传 `rollback_operation_id` 和可选的 `program_path`。内核经 CoreAPI 冻结定义并在驱动侧校验回执。请求字段无效返回 422，Run 不存在返回 404，驱动拒绝返回 503。事件从 `GET /api/v1/runs/{id}/events` 包读取。
+外部控制器通过 `POST /api/v1/runs/{id}/driver/op` 提交回滚和查询操作。候选需要替换节点时，给同一入口传 `op: reload_definition`，在 `args` 中传 `rollback_operation_id` 和可选的 `program_path`。内核经 CoreAPI 冻结定义并在驱动侧校验回执。请求字段无效返回 422，Run 不存在返回 404，驱动拒绝返回 503。事件从 `GET /api/v1/runs/{id}/events` 包读取。该路由仅在 `args` 携带 `rollback_operation_id` 时才进入 `RunAPI.reload_run_definition`：无回执的定义重载没有 HTTP 通道，须经 Python SDK 调 `RunAPI`（§14.2）。
 
 ### 14.4 run 平面事件
 

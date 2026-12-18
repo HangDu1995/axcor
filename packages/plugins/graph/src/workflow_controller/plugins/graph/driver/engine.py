@@ -455,6 +455,7 @@ class GraphDriver:
                 "rollback_edges": snap.get("rollback_edges", []),
                 "retired_instances": snap.get("retired_instances", {}),
                 "operations": snap.get("operations", {}),
+                "gen_high_water": snap.get("gen_high_water", 0),
             },
             "pending_timers": [],
         }
