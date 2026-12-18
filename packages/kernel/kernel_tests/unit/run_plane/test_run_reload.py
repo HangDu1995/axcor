@@ -284,3 +284,20 @@ async def test_reload_api_rejects_invalid_rollback_operation_id(tmp_path: Path) 
     program_dir = harness.coord.run_data_root(run_id) / "program"
     assert list(program_dir.glob("reload-*")) == []
     await harness.coord.stop_run(run_id)
+
+
+async def test_reload_api_strips_rollback_operation_id_whitespace(tmp_path: Path) -> None:
+    """SDK 传入带首尾空白的回执 ID：API 层归一后再转发，与 HTTP 路由口径一致。"""
+    from workflow_controller.api.run_api import RunAPI
+
+    harness = ReloadHarness(tmp_path, ReloadFactory())
+    run_id = await harness.start()
+    await harness.coord.pause_run(run_id)
+
+    api = RunAPI(harness.coord)
+    await api.reload_run_definition(run_id, rollback_operation_id="  rb-1  ")
+
+    op, args = harness.factory.driver.ops[-1]
+    assert op == "reload_definition"
+    assert args["rollback_operation_id"] == "rb-1"
+    await harness.coord.stop_run(run_id)

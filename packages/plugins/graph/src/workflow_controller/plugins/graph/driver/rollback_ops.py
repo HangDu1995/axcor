@@ -659,8 +659,10 @@ class GraphRollbackController:
             receipt = self.operation_status(operation_id)
         except LookupError as e:
             raise ValueError(f"回滚操作不存在：{operation_id}") from e
-        if receipt["phase"] != _OP_SUCCEEDED or not receipt["new_gen"]:
+        if receipt["phase"] != _OP_SUCCEEDED:
             raise ValueError(f"回滚操作尚无成功回执：{operation_id}")
+        if not receipt["new_gen"]:
+            raise ValueError(f"该回滚未重置任何节点，不能作为删点凭据：{operation_id}")
         state = self._host.state
         if any(op["phase"] not in _TERMINAL_PHASES for op in state.operations().values()):
             raise ValueError("还有回滚操作未完成，请等待后再重载定义")
