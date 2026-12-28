@@ -93,7 +93,7 @@ class CurrentRunExportContributor(Protocol):
     """可选的当前图导出能力，由驱动负责从快照中识别仍在生效的实例。"""
 
     def export_current_contribution(self, request: RunExportRequest) -> RunExportContribution:
-        """返回当前图的成员和依赖，不得用历史全集兜底。"""
+        """返回当前图的成员和依赖，无法确定时应报错，禁止返回完整历史。"""
         raise NotImplementedError
 
 
