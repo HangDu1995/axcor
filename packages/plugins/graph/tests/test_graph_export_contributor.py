@@ -31,6 +31,7 @@ from workflow_controller.plugins.graph.exporter import (
     build_contribution,
     build_current_contribution,
 )
+from workflow_controller.plugins.graph.generations import export_graph_snapshot
 from workflow_controller.plugins.graph.projection import build_projection
 
 RUN_ID = "r1"
@@ -1039,3 +1040,37 @@ def test_current_nests_mixed_generation_children(tmp_path: Path) -> None:
     z = children[("gen:z", 2, 1, "execute")]
     assert z.output_text == "z2"
     assert (y.id, z.id) in {(r.from_id, r.to_id) for r in nested.relations}
+
+
+def test_archived_projection_uses_current_export_versions_without_rewriting_input() -> None:
+    """已保存的 API 投影与在线导出使用相同版本，沿用节点和新版本不受影响。"""
+    snapshot = {
+        "nodes": [{"id": "a", "gen": 0}, {"id": "b", "gen": 0}, {"id": "c", "gen": 12}],
+        "main_topologies": {
+            "7": {"nodeIds": ["a", "b", "c"], "legacyZeroNodes": ["b", "c", "deleted"]}
+        },
+        "retired_instances": [{"id": "c", "gen": 0}],
+    }
+    view = export_graph_snapshot(snapshot)
+    assert [row["gen"] for row in view["nodes"]] == [0, 7, 12]
+    assert snapshot["nodes"][1]["gen"] == 0
+    assert export_graph_snapshot(view) == view
+
+
+@pytest.mark.parametrize("retired_gen", [0, 7])
+def test_archived_projection_rejects_conflicting_versions(retired_gen: int) -> None:
+    """多个来源声明不同版本或历史节点复用同一编号时拒绝导出。"""
+    shape = {"nodeIds": ["b"], "legacyZeroNodes": ["b"]}
+    rows = [{"id": "b", "gen": 0}]
+    with pytest.raises(ValueError, match="唯一"):
+        export_graph_snapshot({"nodes": rows, "main_topologies": {"7": shape, "8": shape}})
+    with pytest.raises(ValueError, match="唯一"):
+        export_graph_snapshot(
+            {
+                "nodes": rows,
+                "main_topologies": {"7": shape},
+                "retired_instances": [{"id": "b", "gen": retired_gen}],
+            }
+        )
+    with pytest.raises(ValueError, match="重复"):
+        export_graph_snapshot({"nodes": rows + rows})
