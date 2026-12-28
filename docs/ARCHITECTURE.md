@@ -515,10 +515,6 @@ class RunRecord:
   `POST /api/v1/runs/{id}/export[?scope=all|current]`（默认导出完整历史。
   `current` 通过驱动可选方法 `export_current_contribution` 仅导出当前有效图，
   保留沿用节点的原始会话。驱动不支持时返回任务错误。两种范围分别写入独立目录。
-  对已保存的 Graph API 快照，调用方可通过图插件的
-  `workflow_controller.plugins.graph.generations.export_graph_snapshot(snapshot)`
-  取得节点版本已核对的快照副本，再与当时的导出包配对。该接口复用当前图导出的
-  版本检查，遇到多种可能版本时报告冲突。它不访问正在运行的图，也不改写归档。
   导出 cannbot workflow bundle 的流程如下。
   `RunExportService`（`core/run_export.py`）从守护进程单库与 run 根取齐事实，
   经驱动工厂的可选方法 `export_contribution`（SDK 协议 `plugin/run_export.py`）

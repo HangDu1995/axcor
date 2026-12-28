@@ -23,8 +23,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from workflow_controller.plugins.graph.generations import legacy_generations
-
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -277,12 +275,6 @@ def build_projection(
 ) -> dict[str, Any]:
     """状态快照 → 投影结构（纯函数；dag 只读拓扑与节点静态字段）。"""
     graph_id = state_snapshot.get("graph_id")
-    corrections = legacy_generations(state_snapshot)
-    if corrections:
-        nodes = dict(state_snapshot["nodes"])
-        for nid, gen in corrections.items():
-            nodes[nid] = {**nodes[nid], "gen": gen}
-        state_snapshot = {**state_snapshot, "nodes": nodes}
     # 子图节点合并进父图 DAG/state，id 带 ':' 前缀（`gen-node:sub-node`）。
     # 子图归属显式记录在 generator 的 subgraph_node_ids（当前代 + 归档代），
     # 不能靠 node id 里的 ':' 推断——主图节点 id 允许含 ':'（如 prep:db）。

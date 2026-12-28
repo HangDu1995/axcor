@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,8 +30,6 @@ from workflow_controller.plugins.graph.exporter import (
     build_contribution,
     build_current_contribution,
 )
-from workflow_controller.plugins.graph.generations import export_graph_snapshot
-from workflow_controller.plugins.graph.projection import build_projection
 
 RUN_ID = "r1"
 
@@ -952,7 +949,7 @@ async def test_end_to_end_export_through_run_plane(tmp_path) -> None:
 
 
 def test_current_keeps_reused_upstream_and_only_live_attempts(tmp_path: Path) -> None:
-    """沿用真实零代，修正明确标记的零代，排除被替换实例及删除节点。"""
+    """沿用上游执行结果，保留当前节点的重试和验收，排除被替换实例及删除节点。"""
     nodes = [
         {"id": "a", "task_type": "agent", "depends_on": []},
         {"id": "b", "task_type": "agent", "depends_on": ["a"]},
@@ -962,7 +959,7 @@ def test_current_keeps_reused_upstream_and_only_live_attempts(tmp_path: Path) ->
     events = [
         _event(1, "a", 0, 1, "passed", sid="a0"),
         _event(2, "old", 0, 1, "passed", sid="deleted"),
-        _event(3, "b", 0, 1, "failed", sid="b1"),
+        _event(3, "b", 9, 1, "failed", sid="b1"),
         _event(
             4,
             "b",
@@ -976,9 +973,8 @@ def test_current_keeps_reused_upstream_and_only_live_attempts(tmp_path: Path) ->
         _event(6, "c", 12, 1, "passed", sid="c12"),
     ]
     state = {
-        "nodes": {"a": {"gen": 0}, "b": {"gen": 0}, "c": {"gen": 12}},
+        "nodes": {"a": {"gen": 0}, "b": {"gen": 9}, "c": {"gen": 12}},
         "retired_instances": {"c#0": {"id": "c", "gen": 0, "attempts": 1}},
-        "main_topologies": {"9": {"nodeIds": ["a", "b", "c"], "legacyZeroNodes": ["b", "c"]}},
     }
     request = _request(program, events, {"state": state})
     current = build_current_contribution(request)
@@ -995,28 +991,13 @@ def test_current_keeps_reused_upstream_and_only_live_attempts(tmp_path: Path) ->
     assert (ids["bv"], ids["c12"]) in edges
     full = build_contribution(request)
     assert {"deleted", "replaced"}.issubset({m.session_id for m in full.members})
-    projection = build_projection(
-        state,
-        SimpleNamespace(nodes=nodes, edges=[]),
-        workflow="demo",
-        description="",
-        work_dir="",
-        model=None,
-        provider_index=None,
-    )
-    assert {n["id"]: n["gen"] for n in projection["nodes"]} == {"a": 0, "b": 9, "c": 12}
-    assert state["nodes"]["b"]["gen"] == 0
 
 
-def test_current_refuses_missing_or_conflicting_snapshot(tmp_path: Path) -> None:
-    """缺快照或旧数据有歧义时禁止悄悄回退到全量。"""
+def test_current_refuses_missing_snapshot(tmp_path: Path) -> None:
+    """缺少快照时必须报错，不能返回全部历史。"""
     program = _freeze_program(tmp_path, [{"id": "a", "task_type": "agent"}])
     with pytest.raises(ValueError, match="缺少"):
         build_current_contribution(_request(program, []))
-    shape = {"nodeIds": ["a"], "legacyZeroNodes": ["a"]}
-    state = {"nodes": {"a": {"gen": 0}}, "main_topologies": {"1": shape, "2": shape}}
-    with pytest.raises(ValueError, match="唯一"):
-        build_current_contribution(_request(program, [], {"state": state}))
 
 
 def test_current_nests_mixed_generation_children(tmp_path: Path) -> None:
@@ -1040,37 +1021,3 @@ def test_current_nests_mixed_generation_children(tmp_path: Path) -> None:
     z = children[("gen:z", 2, 1, "execute")]
     assert z.output_text == "z2"
     assert (y.id, z.id) in {(r.from_id, r.to_id) for r in nested.relations}
-
-
-def test_archived_projection_uses_current_export_versions_without_rewriting_input() -> None:
-    """已保存的 API 投影与在线导出使用相同版本，沿用节点和新版本不受影响。"""
-    snapshot = {
-        "nodes": [{"id": "a", "gen": 0}, {"id": "b", "gen": 0}, {"id": "c", "gen": 12}],
-        "main_topologies": {
-            "7": {"nodeIds": ["a", "b", "c"], "legacyZeroNodes": ["b", "c", "deleted"]}
-        },
-        "retired_instances": [{"id": "c", "gen": 0}],
-    }
-    view = export_graph_snapshot(snapshot)
-    assert [row["gen"] for row in view["nodes"]] == [0, 7, 12]
-    assert snapshot["nodes"][1]["gen"] == 0
-    assert export_graph_snapshot(view) == view
-
-
-@pytest.mark.parametrize("retired_gen", [0, 7])
-def test_archived_projection_rejects_conflicting_versions(retired_gen: int) -> None:
-    """多个来源声明不同版本或历史节点复用同一编号时拒绝导出。"""
-    shape = {"nodeIds": ["b"], "legacyZeroNodes": ["b"]}
-    rows = [{"id": "b", "gen": 0}]
-    with pytest.raises(ValueError, match="唯一"):
-        export_graph_snapshot({"nodes": rows, "main_topologies": {"7": shape, "8": shape}})
-    with pytest.raises(ValueError, match="唯一"):
-        export_graph_snapshot(
-            {
-                "nodes": rows,
-                "main_topologies": {"7": shape},
-                "retired_instances": [{"id": "b", "gen": retired_gen}],
-            }
-        )
-    with pytest.raises(ValueError, match="重复"):
-        export_graph_snapshot({"nodes": rows + rows})

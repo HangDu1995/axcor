@@ -33,7 +33,6 @@ from workflow_controller.plugin.run_export import (
     WorkflowRelationContribution,
     synthetic_member_id,
 )
-from workflow_controller.plugins.graph.generations import legacy_generations
 from workflow_controller.session.events import COMPLETED_STOP_REASONS, FAILED_STOP_REASONS
 
 if TYPE_CHECKING:
@@ -127,10 +126,8 @@ class _ContributionBuilder:
         state = (request.driver_snapshot or {}).get("state") or {}
         self.workflow_name = (request.driver_snapshot or {}).get("workflow")
         self.records: dict[tuple[str, int], dict[str, Any]] = {}
-        corrections = legacy_generations(state, strict=current_only)
         for nid, info in (state.get("nodes") or {}).items():
-            gen = corrections.get(nid, int(info.get("gen") or 0))
-            self.records[(nid, gen)] = dict(info)
+            self.records[(nid, int(info.get("gen") or 0))] = dict(info)
         self.current: dict[str, int] = {}
         self.rollback_edges: list[dict[str, Any]] = []
         if current_only:
@@ -139,7 +136,7 @@ class _ContributionBuilder:
             self.current = {nid: gen for nid, gen in self.records}
         else:
             for key, info in (state.get("retired_instances") or {}).items():
-                nid = info.get("id") or key.rsplit("#", 1)[0]
+                nid = info.get("id") or key.split("#")[0]
                 self.records[(nid, int(info.get("gen") or 0))] = dict(info)
             self.rollback_edges = [dict(e) for e in (state.get("rollback_edges") or [])]
         self.attempts: dict[tuple[str, int], _NodeAttempts] = {}
@@ -155,7 +152,7 @@ class _ContributionBuilder:
             data = ev.get("data") or {}
             nid = data.get("node_id")
             if nid:
-                gen = int(data.get("gen") or 0) or corrections.get(nid, 0)
+                gen = int(data.get("gen") or 0)
                 if self.current and self.current.get(nid) != gen:
                     continue
                 self._node_attempts(nid, gen).note_event(data)
