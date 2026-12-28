@@ -285,6 +285,7 @@ class RunExportService:
         archive: bool = False,
         progress_cb: Callable[[int, int], None] | None = None,
         archive_name: str | None = None,
+        current_only: bool = False,
     ) -> dict[str, Any]:
         """导出 run 为 workflow bundle 目录（可选 zip），幂等覆盖重写。
 
@@ -306,7 +307,9 @@ class RunExportService:
         try:
             await asyncio.to_thread(slot.lock.acquire)
             acquired = True
-            outcome = await self._export_locked(run_id, archive, progress_cb, archive_name)
+            outcome = await self._export_locked(
+                run_id, archive, progress_cb, archive_name, current_only
+            )
         finally:
             if acquired:
                 slot.lock.release()
@@ -336,10 +339,11 @@ class RunExportService:
         archive: bool,
         progress_cb: Callable[[int, int], None] | None,
         archive_name: str | None,
+        current_only: bool,
     ) -> _ExportOutcome:
         """持锁导出主体：组装请求/贡献/文档后写包。"""
         request = await self._assemble_request(run_id)
-        contribution, dialect = await self._contribution(request)
+        contribution, dialect = await self._contribution(request, current_only=current_only)
         document, native_roster, unresolved = self._compose_document(
             request,
             contribution,
@@ -356,6 +360,7 @@ class RunExportService:
             archive,
             progress_cb,
             archive_name,
+            current_only=current_only,
         )
 
     def _lock_slot_for(self, run_id: str) -> _ExportLockSlot:
@@ -431,10 +436,17 @@ class RunExportService:
     async def _contribution(
         self,
         request: RunExportRequest,
+        *,
+        current_only: bool = False,
     ) -> tuple[RunExportContribution, bool]:
         """返回贡献与是否走了方言贡献者（完整性评定的输入之一）。"""
         factory = self._factory_lookup(request.run.format) if request.run.format else None
-        contributor = getattr(factory, "export_contribution", None)
+        if current_only:
+            contributor = getattr(factory, "export_current_contribution", None)
+            if contributor is None:
+                raise RunExportRefusedError("当前驱动不支持仅导出当前有效图")
+        else:
+            contributor = getattr(factory, "export_contribution", None)
         if contributor is None:
             if request.run.kind == RunKind.WORKFLOW:
                 # 方言面缺席不伪装完整：兜底包无可辨认的工作流语义，
@@ -599,16 +611,19 @@ class RunExportService:
         archive: bool,
         progress_cb: Callable[[int, int], None] | None = None,
         archive_name: str | None = None,
+        *,
+        current_only: bool = False,
     ) -> _ExportOutcome:
         export_root = self._run_root(run.run_id) / "export"
-        bundle_dir = export_root / f"{run.run_id}-bundle"
-        tmp_dir = export_root / f".tmp-{run.run_id}-bundle"
+        basename = f"{run.run_id}-current-bundle" if current_only else f"{run.run_id}-bundle"
+        bundle_dir = export_root / basename
+        tmp_dir = export_root / f".tmp-{basename}"
         await asyncio.to_thread(shutil.rmtree, tmp_dir, True)
         complete, missing_sessions = await self._stage_bundle(
             run, document, native_roster, complete, progress_cb, tmp_dir, bundle_dir, export_root
         )
         archive_path = await self._write_archive(
-            run.run_id, bundle_dir, export_root, archive, archive_name
+            run.run_id, bundle_dir, export_root, archive, archive_name or f"{basename}.zip"
         )
         members, relations, sessions = _tree_counts(document)
         return _ExportOutcome(
@@ -657,7 +672,7 @@ class RunExportService:
                 _publish_bundle,
                 tmp_dir,
                 bundle_dir,
-                export_root / f".old-{run.run_id}-bundle",
+                export_root / f".old-{bundle_dir.name}",
             )
         except OSError as e:
             # 与 zip 路径同约：写盘类失败走 503 契约，不裸 500

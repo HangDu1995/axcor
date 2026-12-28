@@ -98,12 +98,14 @@ async def test_export_endpoint_rejection_mapping() -> None:
         assert ei.value.status_code == 409
 
 
-async def test_export_endpoint_starts_background_task(monkeypatch) -> None:
+@pytest.mark.parametrize("scope", ["all", "current"])
+async def test_export_endpoint_starts_background_task(monkeypatch, scope) -> None:
     """路由面：合法 run 返回 task_id 并登记异步任务（不触真实导出线程）。"""
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, Mock
 
-    monkeypatch.setattr(rr, "_run_export_task", lambda *a, **k: None)
+    thread = Mock()
+    monkeypatch.setattr(rr.threading, "Thread", thread)
     monkeypatch.setattr(rr, "_start_exports_janitor_locked", lambda: None)
     ok_api = SimpleNamespace(
         run=SimpleNamespace(
@@ -118,7 +120,14 @@ async def test_export_endpoint_starts_background_task(monkeypatch) -> None:
     )
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(api=ok_api)))
     try:
-        resp = await export_run(request, "r1")
+        resp = await export_run(request, "r1", scope)
+        assert thread.call_args.kwargs["args"] == (
+            resp["task_id"],
+            "r1",
+            ok_api,
+            scope == "current",
+        )
+        thread.return_value.start.assert_called_once()
         assert "task_id" in resp
         assert getattr(rr, "_EXPORT_TASKS")[resp["task_id"]]["run_id"] == "r1"
         assert getattr(rr, "_EXPORT_TASKS")[resp["task_id"]]["status"] == "running"

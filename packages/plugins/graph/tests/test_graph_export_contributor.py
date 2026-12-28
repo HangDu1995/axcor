@@ -18,13 +18,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 import yaml
 
 from workflow_controller.core.runs import RunRecord
 from workflow_controller.plugin.run_export import RunExportRequest
-from workflow_controller.plugins.graph.exporter import _NodeAttempts, build_contribution
+from workflow_controller.plugins.graph.exporter import (
+    _NodeAttempts,
+    build_contribution,
+    build_current_contribution,
+)
+from workflow_controller.plugins.graph.projection import build_projection
 
 RUN_ID = "r1"
 
@@ -941,3 +948,94 @@ async def test_end_to_end_export_through_run_plane(tmp_path) -> None:
     assert (Path(again["path"]) / "workflow.json").read_bytes() == (
         bundle / "workflow.json"
     ).read_bytes()
+
+
+def test_current_keeps_reused_upstream_and_only_live_attempts(tmp_path: Path) -> None:
+    """沿用真实零代，修正明确标记的零代，排除被替换实例及删除节点。"""
+    nodes = [
+        {"id": "a", "task_type": "agent", "depends_on": []},
+        {"id": "b", "task_type": "agent", "depends_on": ["a"]},
+        {"id": "c", "task_type": "agent", "depends_on": ["b"]},
+    ]
+    program = _freeze_program(tmp_path, nodes)
+    events = [
+        _event(1, "a", 0, 1, "passed", sid="a0"),
+        _event(2, "old", 0, 1, "passed", sid="deleted"),
+        _event(3, "b", 0, 1, "failed", sid="b1"),
+        _event(
+            4,
+            "b",
+            9,
+            2,
+            "passed",
+            sid="b2",
+            verify={"verify_type": "agent", "verify_session_id": "bv"},
+        ),
+        _event(5, "c", 0, 1, "passed", sid="replaced"),
+        _event(6, "c", 12, 1, "passed", sid="c12"),
+    ]
+    state = {
+        "nodes": {"a": {"gen": 0}, "b": {"gen": 0}, "c": {"gen": 12}},
+        "retired_instances": {"c#0": {"id": "c", "gen": 0, "attempts": 1}},
+        "main_topologies": {"9": {"nodeIds": ["a", "b", "c"], "legacyZeroNodes": ["b", "c"]}},
+    }
+    request = _request(program, events, {"state": state})
+    current = build_current_contribution(request)
+    assert set(_by_key(current.members)) == {
+        ("a", 0, 1, "execute"),
+        ("b", 9, 1, "execute"),
+        ("b", 9, 2, "execute"),
+        ("b", 9, 2, "verify"),
+        ("c", 12, 1, "execute"),
+    }
+    ids = {m.session_id: m.id for m in current.members}
+    edges = {(r.from_id, r.to_id) for r in current.relations}
+    assert (ids["a0"], ids["b2"]) in edges
+    assert (ids["bv"], ids["c12"]) in edges
+    full = build_contribution(request)
+    assert {"deleted", "replaced"}.issubset({m.session_id for m in full.members})
+    projection = build_projection(
+        state,
+        SimpleNamespace(nodes=nodes, edges=[]),
+        workflow="demo",
+        description="",
+        work_dir="",
+        model=None,
+        provider_index=None,
+    )
+    assert {n["id"]: n["gen"] for n in projection["nodes"]} == {"a": 0, "b": 9, "c": 12}
+    assert state["nodes"]["b"]["gen"] == 0
+
+
+def test_current_refuses_missing_or_conflicting_snapshot(tmp_path: Path) -> None:
+    """缺快照或旧数据有歧义时禁止悄悄回退到全量。"""
+    program = _freeze_program(tmp_path, [{"id": "a", "task_type": "agent"}])
+    with pytest.raises(ValueError, match="缺少"):
+        build_current_contribution(_request(program, []))
+    shape = {"nodeIds": ["a"], "legacyZeroNodes": ["a"]}
+    state = {"nodes": {"a": {"gen": 0}}, "main_topologies": {"1": shape, "2": shape}}
+    with pytest.raises(ValueError, match="唯一"):
+        build_current_contribution(_request(program, [], {"state": state}))
+
+
+def test_current_nests_mixed_generation_children(tmp_path: Path) -> None:
+    """重跑单个子节点时沿用的子节点仍连接在同一容器内。"""
+    program = _freeze_program(
+        tmp_path,
+        [
+            {"id": "gen", "task_type": "subgraph", "depends_on": [], "file": ".workflow/sub.yaml"},
+            {"id": "after", "task_type": "bash", "depends_on": ["gen"], "command": "true"},
+        ],
+    )
+    snapshot = _nested_subgraph_snapshot()
+    snapshot["state"]["nodes"]["gen:z"]["gen"] = 2
+    events = [*_nested_subgraph_events(), _event(10, "gen:z", 2, 1, "passed", output="z2")]
+    graph = build_current_contribution(_request(program, events, snapshot))
+    assert len(graph.nested) == 1
+    nested = next(iter(graph.nested.values()))
+    children = _by_key(nested.members)
+    assert len(children) == 3
+    y = children[("gen:y", 1, 1, "execute")]
+    z = children[("gen:z", 2, 1, "execute")]
+    assert z.output_text == "z2"
+    assert (y.id, z.id) in {(r.from_id, r.to_id) for r in nested.relations}
