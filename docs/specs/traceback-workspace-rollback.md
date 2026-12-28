@@ -602,6 +602,7 @@ PREPARED(expected_old_head)          # 意图落盘：精确旧头、两层 epoc
 
 1. **发现超时**：节点累计超时由适配器从 Run 事件流自算——以 `node_history` 的 running 起步 / 终态冻结、`graph_paused` 暂停不计时、更大 gen 重新计时；`run_events` 持久，重启后保留；阈值读工作流 yaml。子代理超时沿用既有的 progress / stop 回调检查（`fault.subagent_timeout`）。适配器把两者同级映射为修复方的超时信号；Run 身份取事件行的 `run_id`，节点身份取 `node_history` 的节点字段。
 2. **事件完整性**是自算的前提：`node_history` 覆盖全部相位且 bash 节点派进程即发 running、携带 gen / attempt / session / timestamp；`graph_paused` 与图终态事件在场。
+   单次验收失败即使走重试或继续，也先给这一尝试的 `node_history` 记下尝试序号和结束时间。此时节点本身可能直接进入下一轮，不能从下一轮的状态反推上一轮何时结束。
 3. **运行中事件的检查点引用**：`node_history` 的 `running` 事件携带 `checkpoint: {kind: "git", ref, commit}`，`ref` 即该次尝试所用作用域的 `scope_start` 检查点标识，可直接作为回滚请求的 `checkpoint_id`；同一节点重试时作用域换代、`ref` 不同；暂停后复用会话的续跑不是新尝试，不产生新检查点、`ref` 不变。未开启 traceback 或节点尚未建区的事件不带该字段。
 4. **暂停与导出**：适配器请求暂停并确认处理中的执行停止，再导出本轮运行目录作为证据。
 5. **应用修复**：修复方把通过验证的 patch 应用到工作流分支；适配器调用 `reload_run_definition`（§10）让当前定义进入现有 Run，随后请求 `rollback_node` 或 `rollback_nodes`（异步，返回 operation_id）。
