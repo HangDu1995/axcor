@@ -381,6 +381,7 @@ async def export_run(
         _start_exports_janitor_locked()
         _EXPORT_TASKS[task_id] = {
             "run_id": run_id,
+            "scope": scope,
             "status": "running",
             "done": 0,
             "total": 0,
@@ -452,12 +453,14 @@ async def export_download(run_id: str, task_id: str) -> Any:
             raise HTTPException(409, "导出尚未就绪，请等待完成或稍后重试")
         zip_path = t["zip_path"]
         result = t.get("result") or {}
+        scope = t.get("scope") or "all"
         _EXPORT_TASKS.pop(task_id, None)
     if not Path(zip_path).is_file():
         raise HTTPException(410, "导出产物已被回收，请重新导出")
+    filename = f"{run_id}-current-bundle.zip" if scope == "current" else f"{run_id}-bundle.zip"
     return FileResponse(
         zip_path,
-        filename=f"{run_id}-bundle.zip",
+        filename=filename,
         media_type="application/zip",
         headers={
             "X-Export-Members": str(result.get("members", 0)),

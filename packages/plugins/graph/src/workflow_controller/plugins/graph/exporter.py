@@ -135,10 +135,12 @@ class _ContributionBuilder:
                 raise ValueError("缺少当前图节点快照，无法导出当前有效图")
             self.current = {nid: gen for nid, gen in self.records}
         else:
-            for key, info in (state.get("retired_instances") or {}).items():
-                nid = info.get("id") or key.split("#")[0]
-                self.records[(nid, int(info.get("gen") or 0))] = dict(info)
             self.rollback_edges = [dict(e) for e in (state.get("rollback_edges") or [])]
+        # 退役实例补进 records：current 模式也要读，否则回滚后置回 passed 的
+        # 父 generator（当前代 attempts=0）找不到上一代事实，只能落 pending 占位。
+        for key, info in (state.get("retired_instances") or {}).items():
+            nid = info.get("id") or key.split("#")[0]
+            self.records[(nid, int(info.get("gen") or 0))] = dict(info)
         self.attempts: dict[tuple[str, int], _NodeAttempts] = {}
         self.session_outcomes: dict[str, tuple[str, str]] = {}
         for ev in request.events:

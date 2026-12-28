@@ -135,6 +135,23 @@ async def test_export_endpoint_starts_background_task(monkeypatch, scope) -> Non
         getattr(rr, "_EXPORT_TASKS").clear()
 
 
+async def test_export_download_filename_reflects_scope(tmp_path) -> None:
+    """下载文件名随 scope 区分：current 导出带 -current- 后缀，避免与全量导出同名。"""
+    from fastapi.responses import FileResponse
+
+    zip_path, _ = _make_export_zip(tmp_path)
+    getattr(rr, "_EXPORT_TASKS")["t1"] = _export_task_row(
+        "r1", status="done", total=1, zip_path=str(zip_path), result={}
+    )
+    getattr(rr, "_EXPORT_TASKS")["t1"]["scope"] = "current"
+    try:
+        resp = await export_download("r1", "t1")
+        assert isinstance(resp, FileResponse)
+        assert "r1-current-bundle.zip" in resp.headers["content-disposition"]
+    finally:
+        getattr(rr, "_EXPORT_TASKS").clear()
+
+
 async def test_export_progress_cancel_download_contract(tmp_path, monkeypatch) -> None:
     """异步导出子端点：404 未登记 / 409 未就绪 / 下载头与注册表回收 / 取消不误删目录。"""
     from fastapi.responses import FileResponse
