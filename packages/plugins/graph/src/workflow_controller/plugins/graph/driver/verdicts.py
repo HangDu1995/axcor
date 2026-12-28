@@ -38,13 +38,13 @@ def instructions(expected: dict[str, Any]) -> str:
         "reason": "依据实际验收证据填写结论及原因",
     }
     return (
-        "## Controller 结构化裁决回传\n"
+        "## Controller 结构化判定回传\n"
         "上文的验收项目、范围和证据要求不变。本节统一结论的回传格式，覆盖上文可能存在的 PASS/FAIL 末行格式要求。\n"
         "完成验收后，最后一条回复必须只包含一个 JSON 对象，不附报告正文或 PASS/FAIL 文本行。"
         "详细检查证据仍按原要求保留。全部验收条件满足才将 verdict 设为 pass；任一条件不满足或证据不足则设为 fail。"
         "reason 必须为非空字符串，概括真实依据。不要为了适配格式改变实际结论。\n"
         "schema、graph_id、generation、node_id、attempt 必须与下面给定值完全一致；"
-        "verdict 只能是 pass 或 fail。JSON 由 Controller 从本验收会话的结果直接读取，无需运行裁决脚本或写裁决文件。\n"
+        "verdict 只能是 pass 或 fail。JSON 由 Controller 从本验收会话的结果直接读取，无需运行判定脚本或写判定文件。\n"
         + json.dumps(example, ensure_ascii=False)
         + "\n"
     )
@@ -53,9 +53,9 @@ def instructions(expected: dict[str, Any]) -> str:
 def correction_prompt(expected: dict[str, Any], errors: list[str]) -> str:
     """要求原会话仅补正验收回执。"""
     return (
-        "Controller 未收到有效的结构化裁决，以下是本次格式校验发现的全部问题：\n"
+        "Controller 未收到有效的结构化判定，以下是本次格式校验发现的全部问题：\n"
         + "\n".join("- " + error for error in errors)
-        + "\n请在同一个验收会话中，依据已经完成的检查和已有证据补正裁决。"
+        + "\n请在同一个验收会话中，依据已经完成的检查和已有证据补正判定。"
         "不要重新编译、重跑已完成的测试、修改被验收产物或放宽验收要求。"
         "不能把无效回执当作业务测试失败；也不能为通过格式校验伪造 pass。\n" + instructions(expected)
     )

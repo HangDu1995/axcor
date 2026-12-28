@@ -14,7 +14,7 @@
 
 """graph 正规驱动：decide 步进驱动 DAG 编排，执行机制经动作表达。
 
-节点执行建模为阶段机：成员出生/等待、进程执行、产物读取与终态裁决全部
+节点执行建模为阶段机：成员出生/等待、进程执行、产物读取与终态判定全部
 经 run 平面动作派发，执行结果以通知回投推进阶段迁移。决策数学（就绪/
 传播/回滚/验收判定/提示词）在包内纯函数模块；本模块只持步进状态。
 回滚操作链（受理、推进、回执落账与收尾）由 GraphRollbackController 承
@@ -1586,7 +1586,7 @@ class GraphDriver:
         actions.append(ReadArtifact(path=output_rel, context=f"node={node['id']}"))
 
     def _maybe_finish(self, world: RunWorld) -> list[RunAction]:
-        """终局评估：传播失败跳过后按 graph 状态裁决 FinishRun。"""
+        """终局评估：传播失败跳过后按 graph 状态判定 FinishRun。"""
         actions: list[RunAction] = []
         if self._nodes or self._group_paused or self._stopping:
             return actions
@@ -1755,7 +1755,7 @@ class GraphDriver:
         )
 
     def _judge_receipt(self, act: NodeActivity, text: str, actions: list[RunAction]) -> None:
-        """校验本次裁决，在相同验收会话内请求补正。"""
+        """校验本次判定，在相同验收会话内请求补正。"""
         expected = self._verdict_binding(act)
         receipt, errors = verdicts.parse(text, expected)
         protocol = self._state.verdict_protocol(act.node_id)
@@ -1805,7 +1805,7 @@ class GraphDriver:
                 )
                 return
             self._conclude_verify(
-                act, False, "结构化验收裁决无效，格式补正次数已耗尽：" + "; ".join(errors), actions
+                act, False, "结构化验收判定无效，格式补正次数已耗尽：" + "; ".join(errors), actions
             )
             return
         self._state.set_verdict_protocol(

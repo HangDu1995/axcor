@@ -156,7 +156,7 @@ class GraphState:
         return self._data["nodes"][node_id]["status"]
 
     def verdict_protocol(self, node_id: str) -> dict[str, Any]:
-        """从快照读取当前尝试的裁决和补正次数。"""
+        """从快照读取当前尝试的判定和补正次数。"""
         with self._lock:
             return copy.deepcopy(self._data["nodes"][node_id].get("verdict_protocol", {}))
 

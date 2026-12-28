@@ -112,7 +112,7 @@ def _normalize_acceptance_dict(n: dict[str, Any], acc: dict[str, Any]) -> dict[s
     if normalized.get("verdict_format", "text") not in ("text", "json"):
         raise ValueError("acceptance.verdict_format 必须是 text 或 json")
     if normalized.get("verdict_format") == "json" and normalized.get("type") != "agent":
-        raise ValueError("结构化裁决仅用于 Agent 验收")
+        raise ValueError("结构化判定仅用于 Agent 验收")
     if normalized.get("verifier") and not n.get("verifier"):
         n["verifier"] = normalized["verifier"]
     for key, transform in (
