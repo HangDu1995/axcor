@@ -1112,3 +1112,26 @@ def test_current_carries_rolled_back_parent_generator(tmp_path: Path) -> None:
     assert (gen_member.id, next(iter(graph.nested))) in {
         (r.from_id, r.to_id) for r in graph.relations
     }
+
+
+def test_current_reset_pending_node_stays_placeholder(tmp_path: Path) -> None:
+    """同批被重置但尚未重跑的节点（status=pending）不误报为沿用上一代结果。"""
+    program = _freeze_program(
+        tmp_path,
+        [{"id": "bad", "task_type": "agent", "depends_on": []}],
+    )
+    snapshot = {
+        "workflow": "demo",
+        "state": {
+            "nodes": {"bad": {"gen": 1, "status": "pending", "attempts": 0}},
+            "retired_instances": {
+                "bad#0": {"id": "bad", "gen": 0, "status": "failed", "attempts": 1},
+            },
+            "rollback_edges": [],
+        },
+    }
+    events = [_event(1, "bad", 0, 1, "failed", sid="ob0")]
+    graph = build_current_contribution(_request(program, events, snapshot))
+    member = _by_key(graph.members)[("bad", 1, 0, "execute")]
+    assert member.fields["executionState"] == "pending"
+    assert "resultFromGeneration" not in member.fields

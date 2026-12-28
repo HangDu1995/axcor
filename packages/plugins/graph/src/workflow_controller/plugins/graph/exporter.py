@@ -658,7 +658,13 @@ class _ContributionBuilder:
     ) -> None:
         """代内无实例：最近实例已终态成 carried，否则未运行占位。"""
         earlier = [g for g in instance_gens if g < gen]
-        if earlier:
+        # 当前模式仅当当前记录为终态（父 generator 置回 passed）才沿用上一代；
+        # 同批被重置尚未重跑的节点（status 非终态）仍落 pending 占位，不误报沿用。
+        carry = earlier and (
+            not self.current
+            or (self.records.get((nid, gen)) or {}).get("status") in _TERMINAL_STATUSES
+        )
+        if carry:
             self._emit_carried_member(nid, gen, earlier[-1], members)
             return
         kind = (
